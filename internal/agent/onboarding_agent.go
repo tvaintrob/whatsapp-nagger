@@ -185,12 +185,14 @@ func (o *OnboardingAgent) toolSetMember(ctx context.Context, groupID string, inp
 	var input struct {
 		Name       string `json:"name"`
 		WhatsAppID string `json:"whatsapp_id"`
+		Gender     string `json:"gender"`
 	}
 	if err := json.Unmarshal(inputJSON, &input); err != nil {
 		return "", false, fmt.Errorf("parse input: %w", err)
 	}
 	input.Name = strings.TrimSpace(input.Name)
 	input.WhatsAppID = strings.TrimSpace(input.WhatsAppID)
+	input.Gender = strings.TrimSpace(input.Gender)
 	if input.Name == "" {
 		return "", false, fmt.Errorf("name is required")
 	}
@@ -218,8 +220,13 @@ func (o *OnboardingAgent) toolSetMember(ctx context.Context, groupID string, inp
 	}); err != nil {
 		return "", false, err
 	}
-	return fmt.Sprintf(`{"name": %q, "whatsapp_id": %q, "members_count": %d}`,
-		input.Name, input.WhatsAppID, len(current)+boolToInt(!exists)), false, nil
+	if input.Gender != "" {
+		if err := o.members.UpdateGender(ctx, groupID, input.WhatsAppID, input.Gender); err != nil {
+			return "", false, err
+		}
+	}
+	return fmt.Sprintf(`{"name": %q, "whatsapp_id": %q, "gender": %q, "members_count": %d}`,
+		input.Name, input.WhatsAppID, input.Gender, len(current)+boolToInt(!exists)), false, nil
 }
 
 func (o *OnboardingAgent) toolSetTimezone(ctx context.Context, groupID string, inputJSON []byte) (string, bool, error) {

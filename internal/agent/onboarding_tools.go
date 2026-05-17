@@ -26,7 +26,7 @@ func buildOnboardingTools() []anthropic.ToolUnionParam {
 		}},
 		{OfTool: &anthropic.ToolParam{
 			Name:        "set_member",
-			Description: anthropic.String("Add or update a member of the group. Up to 2 members per group (v1 limit). Idempotent on whatsapp_id — calling with an existing whatsapp_id updates the display name."),
+			Description: anthropic.String("Add or update a member of the group. Up to 2 members per group (v1 limit). Idempotent on whatsapp_id — calling with an existing whatsapp_id updates the display name (and gender, if supplied)."),
 			InputSchema: anthropic.ToolInputSchemaParam{
 				Properties: map[string]any{
 					"name": map[string]any{
@@ -36,6 +36,11 @@ func buildOnboardingTools() []anthropic.ToolUnionParam {
 					"whatsapp_id": map[string]any{
 						"type":        "string",
 						"description": "WhatsApp phone in international format with no '+' (e.g. '972501234567').",
+					},
+					"gender": map[string]any{
+						"type":        "string",
+						"enum":        []string{"m", "f", "u"},
+						"description": "Gender for Hebrew conjugation: 'm' (masculine), 'f' (feminine), 'u' (unknown). Optional — defaults to 'u' if omitted. Pass when inferable from the member's writing or known explicitly.",
 					},
 				},
 				Required: []string{"name", "whatsapp_id"},

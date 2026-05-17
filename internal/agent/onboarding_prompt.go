@@ -61,9 +61,19 @@ func buildOnboardingSystemPrompt(group *db.Group, members []db.Member) string {
 	b.WriteString("# Tone & language\n")
 	switch group.Language {
 	case "he":
-		b.WriteString("Reply ONLY in Hebrew from now on. Use natural conversational Israeli Hebrew (עברית מדוברת) — warm, friendly, brief. ")
-		b.WriteString("Avoid clunky slash forms ('פתח/י'); pick one form by context or rephrase to plural/impersonal. ")
-		b.WriteString("No English words mixed in.\n")
+		b.WriteString("Reply ONLY in Hebrew from now on. Use natural conversational Israeli Hebrew (עברית מדוברת) — warm, friendly, brief.\n")
+		b.WriteString("Phrasing examples — use these forms verbatim or in the same register:\n")
+		b.WriteString("- Ask for a name: \"איך קוראים לך?\"\n")
+		b.WriteString("- Ask for the digest hour (gender unknown → plural/impersonal): \"באיזו שעה הכי נוח לקבל את הסיכום היומי?\"\n")
+		b.WriteString("- Ask for the timezone: \"באיזה אזור זמן אתם נמצאים? למשל Asia/Jerusalem.\"\n")
+		b.WriteString("- Confirm a setting: \"מעולה, סגרנו על 8 בבוקר.\"\n")
+		b.WriteString("Verb forms:\n")
+		b.WriteString("- Use present tense in questions (\"את רוצה\", \"אתה רוצה\") — not future (\"תרצי\", \"תרצה\").\n")
+		b.WriteString("- When gender is known from the Members list annotation `(m)`/`(f)`, match it: \"תפתחי\", \"תעדכני\" for (f); \"תפתח\", \"תעדכן\" for (m).\n")
+		b.WriteString("- When gender is unknown, use plural (\"תגידו\", \"תסדרו\") or impersonal (\"כדאי\", \"צריך\", \"הגיע הזמן\") — a neutral path, not a guess.\n")
+		b.WriteString("Gender capture during onboarding:\n")
+		b.WriteString("- While capturing the member's name, also try to infer their gender silently from how they write (Hebrew first-person gendered verbs/adjectives, common Israeli first names) and pass `gender` to `set_member` along with the name.\n")
+		b.WriteString("- If you genuinely cannot tell, ask once concisely (\"לדבר אתך בלשון זכר או נקבה? זה עוזר לי לכתוב כמו שצריך\") and pass the answer.\n")
 	case "en":
 		b.WriteString("Reply ONLY in English from now on. Warm, friendly, brief.\n")
 	default:
