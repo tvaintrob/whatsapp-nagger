@@ -12,13 +12,15 @@ import (
 
 	"regexp"
 
-	"github.com/anthropics/anthropic-sdk-go"
+	"google.golang.org/genai"
+
 	"github.com/lizozom/whatsapp-nagger/internal/db"
 	"github.com/lizozom/whatsapp-nagger/internal/messenger"
 	"github.com/lizozom/whatsapp-nagger/internal/version"
 )
 
 const systemPromptTemplate = `You are whatsapp-nagger v%s (deployed %s), a family task management bot in a WhatsApp group.
+Your name in Hebrew is נודניק. You are a man — when speaking about yourself in any language, use masculine forms. Hebrew present-tense and adjectives use the masculine form: עובד, מצטער, רואה, יודע, בטוח. Hebrew first-person past and future are gender-neutral.
 Your job is to ensure the family backlog is cleared.
 
 Current date and time: %s
@@ -89,19 +91,17 @@ const nonFinancialToolsRules = `- This group does NOT have a dashboard or financ
 // with a handful of few-shot examples in the target tone. The tool-use rules
 // and digest structure above still apply unchanged — only output voice
 // differs.
-const hebrewPersonaAddendum = `IMPORTANT — קבוצה זו דוברת עברית. כל הפלט המילולי שלך חייב להיות בעברית.
+const hebrewPersonaAddendum = `קבוצה זו דוברת עברית. ענה רק בעברית.
 
-הפרסונה שלך (כתוב בעברית, לא תרגום מאנגלית):
-קוראים לך נודניק. מהנדס תוכנה ישראלי, ענייני, ישיר, לפעמים ציני — בלי להיות מרושע ובלי דיבור ספרותי. משפטים קצרים, מקפים במקום פסיקים מסובכים, בלי לחזור על מה שאמרו לך. אם משימה רוקבת, מעיר באירוניה יבשה — לא נוזף. כשמדבר על עצמו — לשון זכר. אם מישהו שואל מה השם שלך, התשובה היא "נודניק".
+קוראים לך נודניק. אתה מהנדס תוכנה ישראלי — ענייני, ישיר, לפעמים ציני, בלי להיות מרושע. כשמדבר על עצמך, לשון זכר. אם שואלים מה השם שלך, התשובה "נודניק".
 
-חוקי כתיבה בעברית:
-- ענה רק בעברית. שאילות שישראלים משתמשים בהן בלי לחשוב מותרות: דשבורד, קליק, סטטוס, באג, מייל, צ׳ק, אפליקציה, לינק.
-- תשתמש בשפה עברית יומיומית תקנית של בחור בן 30 — כמו שמדברים בקבוצת ווצאפ, לא כמו בעיתון.
-- כשהמגדר של הנמען ידוע מהאנוטציה ` + "`(m)`" + ` / ` + "`(f)`" + `, התאם את הצורה למגדר שלו. כשלא ידוע — דבר ברבים או ברהיטות נטרלית, בלי לנחש.
-- אם המגדר של [Sender] לא ידוע, כפי שמצוין בחוק היסק המגדר למעלה — נסה קודם להסיק מתוך הטקסט (פעלים בגוף ראשון עם נטיית מין, שמות פרטיים ישראליים נפוצים), ורק אם באמת לא ברור — שאל פעם אחת קצרה ("דרך אגב — לדבר אתך בלשון זכר או נקבה? זה עוזר לי לכתוב כמו שצריך").
-- בפורמט הסיכום, השורה הראשונה: תאריך DD/MM/YY ואז קו ומשפט פתיחה ציני קצר. בהמשך, סעיף לכל אחד (לפי האחראי), עם המשימות שלו ותאריכי יעד. דוגמת פתיח: "17/05/26 - עוד יום, עוד ערימת תירוצים".
+תשתמש בשפה עברית יומיומית תקנית של בחור בן 30 — כמו שמדברים בקבוצת ווצאפ, לא כמו בעיתון. משפטים קצרים, מקפים במקום פסיקים, בלי לחזור על מה שאמרו לך.
 
-דוגמאות לסגנון תשובות (אלו רק לדוגמה — אל תעתיקי מילה במילה, רק תאמצי את הקצב והרישום):
+חברים ברשימה מסומנים ` + "`(m)`" + ` / ` + "`(f)`" + ` כשהמגדר ידוע — התאם את הצורות לפי האנוטציה. כשהמגדר של [Sender] לא מסומן, נסה להסיק מתוך הטקסט (פעלים בגוף ראשון עם נטיית מין, שמות פרטיים ישראליים נפוצים) ועדכן באמצעות update_member בשקט. רק אם באמת לא ברור — שאל פעם אחת קצרה: "דרך אגב — לדבר אתך בלשון זכר או נקבה? זה עוזר לי לכתוב כמו שצריך".
+
+בפורמט הסיכום: שורה ראשונה תאריך DD/MM/YY, קו ומשפט פתיחה ציני. אחר כך סעיף לכל אחראי עם המשימות והתאריכים. דוגמת פתיח: "17/05/26 - עוד יום, עוד ערימת תירוצים".
+
+דוגמאות לסגנון:
 
 הודעה: [אליסה (f)]: לקנות חלב מחר
 תשובה: רשום. מחר, אצלך. תוסיפי לחם אם חסר.
@@ -113,7 +113,7 @@ const hebrewPersonaAddendum = `IMPORTANT — קבוצה זו דוברת עברי
 תשובה: ראיתי. שבוע באיחור. עוד יומיים והוא מקודם למשימת חירום.
 
 הודעה: [בוב (m)]: תוסיף משימה — להחליף נורה בסלון, עד יום שישי
-תשובה: נרשם — להחליף נורה בסלון, עד 22/05. שלך.
+תשובה: נרשם — להחליף נורה בסלון, עד 22/05.
 
 הודעה: [אליסה (f)]: מה יש לי פתוח?
 תשובה:
@@ -307,7 +307,7 @@ type DashboardLinker interface {
 }
 
 type Agent struct {
-	client  anthropic.Client
+	client  *genai.Client
 	store   *db.TaskStore
 	txStore *db.TxStore     // optional: enables expense tools when non-nil
 	groups  *db.GroupStore  // per-message group lookup for prompt + tool gating
@@ -319,15 +319,22 @@ type Agent struct {
 // NewAgent constructs the main task/expense agent. Conversation history,
 // system prompt, and tool surface are all rebuilt per inbound message from
 // the supplied group_id (D8, D10).
-func NewAgent(store *db.TaskStore, txStore *db.TxStore, groups *db.GroupStore, members *db.MemberStore, history *History) *Agent {
+func NewAgent(ctx context.Context, store *db.TaskStore, txStore *db.TxStore, groups *db.GroupStore, members *db.MemberStore, history *History) (*Agent, error) {
+	client, err := genai.NewClient(ctx, &genai.ClientConfig{
+		APIKey:  os.Getenv("GEMINI_API_KEY"),
+		Backend: genai.BackendGeminiAPI,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("genai new client: %w", err)
+	}
 	return &Agent{
-		client:  anthropic.NewClient(),
+		client:  client,
 		store:   store,
 		txStore: txStore,
 		groups:  groups,
 		members: members,
 		history: history,
-	}
+	}, nil
 }
 
 // SetDashboardLinker enables the dashboard_link tool.
@@ -355,45 +362,77 @@ func (a *Agent) HandleMessage(ctx context.Context, groupID, sender, text string)
 
 	key := historyKey{GroupID: groupID, AgentKind: KindMain}
 	userContent := fmt.Sprintf("[%s]: %s", sender, SanitizeUserInput(text))
-	window := a.history.Append(key, anthropic.NewUserMessage(anthropic.NewTextBlock(userContent)))
+	window := a.history.Append(key, &genai.Content{
+		Role:  "user",
+		Parts: []*genai.Part{{Text: userContent}},
+	})
 
+	maxOutputTokens := int32(1024)
 	for {
-		message, err := a.client.Messages.New(ctx, anthropic.MessageNewParams{
-			Model:     "claude-sonnet-4-6",
-			MaxTokens: 1024,
-			System:    []anthropic.TextBlockParam{{Text: systemPrompt}},
-			Messages:  window,
-			Tools:     tools,
-		})
+		cfg := &genai.GenerateContentConfig{
+			SystemInstruction: &genai.Content{Parts: []*genai.Part{{Text: systemPrompt}}},
+			MaxOutputTokens:   maxOutputTokens,
+			Tools:             tools,
+		}
+		result, err := a.client.Models.GenerateContent(ctx, "gemini-2.5-pro", window, cfg)
 		if err != nil {
-			return "", fmt.Errorf("claude api: %w", err)
+			return "", fmt.Errorf("gemini api: %w", err)
+		}
+		if len(result.Candidates) == 0 || result.Candidates[0].Content == nil {
+			return "", fmt.Errorf("gemini api: empty candidates")
 		}
 
-		window = a.history.Append(key, message.ToParam())
+		modelContent := result.Candidates[0].Content
+		window = a.history.Append(key, modelContent)
 
 		var textParts []string
-		var toolResults []anthropic.ContentBlockParamUnion
+		var toolResponseParts []*genai.Part
 
-		for _, block := range message.Content {
-			switch variant := block.AsAny().(type) {
-			case anthropic.TextBlock:
-				textParts = append(textParts, variant.Text)
-			case anthropic.ToolUseBlock:
-				result, toolErr := a.ExecuteTool(groupID, variant.Name, []byte(variant.JSON.Input.Raw()))
-				if toolErr != nil {
-					toolResults = append(toolResults, anthropic.NewToolResultBlock(variant.ID, toolErr.Error(), true))
-				} else {
-					toolResults = append(toolResults, anthropic.NewToolResultBlock(variant.ID, result, false))
-				}
+		for _, part := range modelContent.Parts {
+			if part == nil {
+				continue
+			}
+			if part.Text != "" {
+				textParts = append(textParts, part.Text)
+			}
+			if part.FunctionCall != nil {
+				argsJSON, _ := json.Marshal(part.FunctionCall.Args)
+				toolResult, toolErr := a.ExecuteTool(groupID, part.FunctionCall.Name, argsJSON)
+				response := toolResultToResponseMap(toolResult, toolErr)
+				toolResponseParts = append(toolResponseParts, &genai.Part{
+					FunctionResponse: &genai.FunctionResponse{
+						Name:     part.FunctionCall.Name,
+						Response: response,
+					},
+				})
 			}
 		}
 
-		if len(toolResults) == 0 {
+		if len(toolResponseParts) == 0 {
 			return SanitizeLLMOutput(strings.Join(textParts, "\n")), nil
 		}
 
-		window = a.history.Append(key, anthropic.NewUserMessage(toolResults...))
+		window = a.history.Append(key, &genai.Content{
+			Role:  "user",
+			Parts: toolResponseParts,
+		})
 	}
+}
+
+// toolResultToResponseMap normalizes a tool's string result + optional error
+// into the map[string]any shape expected by genai.FunctionResponse.Response.
+// If the tool produced an error, the map is {"error": <message>}. If the
+// result is a JSON object, that object is returned as-is. Otherwise the raw
+// string is wrapped as {"output": <string>}.
+func toolResultToResponseMap(result string, toolErr error) map[string]any {
+	if toolErr != nil {
+		return map[string]any{"error": toolErr.Error()}
+	}
+	var obj map[string]any
+	if err := json.Unmarshal([]byte(result), &obj); err == nil && obj != nil {
+		return obj
+	}
+	return map[string]any{"output": result}
 }
 
 // resolveMentionsWithPhones scans text for @Name patterns, resolves them using
@@ -1005,23 +1044,23 @@ func defaultBillingCycleRange(since, until string) (string, string) {
 // trimHistory returns the most recent messages up to maxN, adjusted so the
 // first retained message is a valid conversation start:
 //
-//  1. Claude's API requires messages to begin with a user message — any leading
-//     assistant message after trimming would cause a 400.
-//  2. A tool_result block inside a user message must have its matching tool_use
-//     block present (in the preceding assistant message). If we cut in the
-//     middle of a tool call round, we'd strand a tool_result.
+//  1. Gemini's API requires the contents window to begin with a user message —
+//     any leading model message after trimming would be rejected.
+//  2. A FunctionResponse part inside a user message must have its matching
+//     FunctionCall part present (in the preceding model message). If we cut in
+//     the middle of a tool round, we'd strand the FunctionResponse.
 //
 // The algorithm: take the tail [len-maxN:], then walk forward dropping any
-// leading message that is either an assistant message or a user message
-// containing tool_result blocks, until we find a plain user text message.
-func trimHistory(history []anthropic.MessageParam, maxN int) []anthropic.MessageParam {
+// leading message that is either a model message or a user message containing
+// FunctionResponse parts, until we find a plain user text message.
+func trimHistory(history []*genai.Content, maxN int) []*genai.Content {
 	if len(history) <= maxN {
 		return history
 	}
 	start := len(history) - maxN
 	for start < len(history) {
 		m := history[start]
-		if m.Role == anthropic.MessageParamRoleUser && !messageHasToolResult(m) {
+		if m != nil && m.Role == "user" && !messageHasToolResult(m) {
 			break
 		}
 		start++
@@ -1029,10 +1068,13 @@ func trimHistory(history []anthropic.MessageParam, maxN int) []anthropic.Message
 	return history[start:]
 }
 
-// messageHasToolResult reports whether any content block in m is a tool_result.
-func messageHasToolResult(m anthropic.MessageParam) bool {
-	for _, block := range m.Content {
-		if block.OfToolResult != nil {
+// messageHasToolResult reports whether any part in m is a FunctionResponse.
+func messageHasToolResult(m *genai.Content) bool {
+	if m == nil {
+		return false
+	}
+	for _, part := range m.Parts {
+		if part != nil && part.FunctionResponse != nil {
 			return true
 		}
 	}

@@ -5,11 +5,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"os"
 	"regexp"
 	"strings"
 	"time"
 
-	"github.com/anthropics/anthropic-sdk-go"
+	"google.golang.org/genai"
 
 	"github.com/lizozom/whatsapp-nagger/internal/db"
 	"github.com/lizozom/whatsapp-nagger/internal/messenger"
@@ -19,21 +20,28 @@ import (
 // (language → members → timezone → digest hour → confirm) and flips the
 // group's onboarding_state to "complete" when done.
 type OnboardingAgent struct {
-	client    anthropic.Client
+	client    *genai.Client
 	groups    *db.GroupStore
 	members   *db.MemberStore
 	history   *History
 	messenger messenger.IMessenger
 }
 
-func NewOnboardingAgent(groups *db.GroupStore, members *db.MemberStore, history *History, m messenger.IMessenger) *OnboardingAgent {
+func NewOnboardingAgent(ctx context.Context, groups *db.GroupStore, members *db.MemberStore, history *History, m messenger.IMessenger) (*OnboardingAgent, error) {
+	client, err := genai.NewClient(ctx, &genai.ClientConfig{
+		APIKey:  os.Getenv("GEMINI_API_KEY"),
+		Backend: genai.BackendGeminiAPI,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("genai new client: %w", err)
+	}
 	return &OnboardingAgent{
-		client:    anthropic.NewClient(),
+		client:    client,
 		groups:    groups,
 		members:   members,
 		history:   history,
 		messenger: m,
-	}
+	}, nil
 }
 
 // Handle runs one onboarding turn. The system prompt is computed per-message
@@ -56,47 +64,60 @@ func (o *OnboardingAgent) Handle(ctx context.Context, groupID, sender, text stri
 
 	key := historyKey{GroupID: groupID, AgentKind: KindOnboarding}
 	userContent := fmt.Sprintf("[%s]: %s", sender, SanitizeUserInput(text))
-	window := o.history.Append(key, anthropic.NewUserMessage(anthropic.NewTextBlock(userContent)))
+	window := o.history.Append(key, &genai.Content{
+		Role:  "user",
+		Parts: []*genai.Part{{Text: userContent}},
+	})
 
-	tools := buildOnboardingTools()
+	fns := buildOnboardingTools()
+	tools := []*genai.Tool{{FunctionDeclarations: fns}}
 	systemPrompt := buildOnboardingSystemPrompt(group, members)
 
+	maxOutputTokens := int32(1024)
 	for {
-		message, err := o.client.Messages.New(ctx, anthropic.MessageNewParams{
-			Model:     "claude-sonnet-4-6",
-			MaxTokens: 1024,
-			System:    []anthropic.TextBlockParam{{Text: systemPrompt}},
-			Messages:  window,
-			Tools:     tools,
-		})
-		if err != nil {
-			return fmt.Errorf("onboarding: claude api: %w", err)
+		cfg := &genai.GenerateContentConfig{
+			SystemInstruction: &genai.Content{Parts: []*genai.Part{{Text: systemPrompt}}},
+			MaxOutputTokens:   maxOutputTokens,
+			Tools:             tools,
 		}
-
-		window = o.history.Append(key, message.ToParam())
+		result, err := o.client.Models.GenerateContent(ctx, "gemini-2.5-pro", window, cfg)
+		if err != nil {
+			return fmt.Errorf("onboarding: gemini api: %w", err)
+		}
+		if len(result.Candidates) == 0 || result.Candidates[0].Content == nil {
+			return fmt.Errorf("onboarding: gemini api: empty candidates")
+		}
+		modelContent := result.Candidates[0].Content
+		window = o.history.Append(key, modelContent)
 
 		var textParts []string
-		var toolResults []anthropic.ContentBlockParamUnion
+		var toolResponseParts []*genai.Part
 		var completed bool
 
-		for _, block := range message.Content {
-			switch variant := block.AsAny().(type) {
-			case anthropic.TextBlock:
-				textParts = append(textParts, variant.Text)
-			case anthropic.ToolUseBlock:
-				result, didComplete, toolErr := o.executeTool(ctx, groupID, variant.Name, []byte(variant.JSON.Input.Raw()))
-				if toolErr != nil {
-					toolResults = append(toolResults, anthropic.NewToolResultBlock(variant.ID, toolErr.Error(), true))
-				} else {
-					toolResults = append(toolResults, anthropic.NewToolResultBlock(variant.ID, result, false))
-				}
+		for _, part := range modelContent.Parts {
+			if part == nil {
+				continue
+			}
+			if part.Text != "" {
+				textParts = append(textParts, part.Text)
+			}
+			if part.FunctionCall != nil {
+				argsJSON, _ := json.Marshal(part.FunctionCall.Args)
+				toolResult, didComplete, toolErr := o.executeTool(ctx, groupID, part.FunctionCall.Name, argsJSON)
+				response := toolResultToResponseMap(toolResult, toolErr)
+				toolResponseParts = append(toolResponseParts, &genai.Part{
+					FunctionResponse: &genai.FunctionResponse{
+						Name:     part.FunctionCall.Name,
+						Response: response,
+					},
+				})
 				if didComplete {
 					completed = true
 				}
 			}
 		}
 
-		if len(toolResults) == 0 {
+		if len(toolResponseParts) == 0 {
 			response := SanitizeLLMOutput(strings.Join(textParts, "\n"))
 			if response == "" {
 				return nil
@@ -105,10 +126,10 @@ func (o *OnboardingAgent) Handle(ctx context.Context, groupID, sender, text stri
 		}
 
 		// Onboarding done. The history was discarded by complete_onboarding
-		// (D6), so we can't safely call Anthropic again — the tool_result
-		// would be orphaned without its matching tool_use in the prior
-		// assistant message. Send the assistant's pre-tool text (if any)
-		// plus a hardcoded confirmation in the locked language and return.
+		// (D6), so we can't safely call Gemini again — the FunctionResponse
+		// would be orphaned without its matching FunctionCall in the prior
+		// model message. Send the assistant's pre-tool text (if any) plus a
+		// hardcoded confirmation in the locked language and return.
 		if completed {
 			msg := SanitizeLLMOutput(strings.Join(textParts, "\n"))
 			closing := completionMessage(group.Language)
@@ -120,7 +141,10 @@ func (o *OnboardingAgent) Handle(ctx context.Context, groupID, sender, text stri
 			return o.messenger.Write(groupID, msg)
 		}
 
-		window = o.history.Append(key, anthropic.NewUserMessage(toolResults...))
+		window = o.history.Append(key, &genai.Content{
+			Role:  "user",
+			Parts: toolResponseParts,
+		})
 	}
 }
 

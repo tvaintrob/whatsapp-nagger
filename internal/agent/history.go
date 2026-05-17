@@ -3,7 +3,7 @@ package agent
 import (
 	"sync"
 
-	"github.com/anthropics/anthropic-sdk-go"
+	"google.golang.org/genai"
 )
 
 // AgentKind discriminates between the main task/expense agent and the
@@ -31,35 +31,35 @@ type historyKey struct {
 // loop touch the same instance.
 type History struct {
 	mu       sync.Mutex
-	messages map[historyKey][]anthropic.MessageParam
+	messages map[historyKey][]*genai.Content
 }
 
 func NewHistory() *History {
-	return &History{messages: make(map[historyKey][]anthropic.MessageParam)}
+	return &History{messages: make(map[historyKey][]*genai.Content)}
 }
 
 // Append adds msg to the window for key, applies the trim cap, and returns
-// the resulting slice (a snapshot the caller may pass directly to Anthropic).
-func (h *History) Append(key historyKey, msg anthropic.MessageParam) []anthropic.MessageParam {
+// the resulting slice (a snapshot the caller may pass directly to Gemini).
+func (h *History) Append(key historyKey, msg *genai.Content) []*genai.Content {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	window := append(h.messages[key], msg)
 	window = trimHistory(window, maxHistoryMessages)
 	h.messages[key] = window
-	out := make([]anthropic.MessageParam, len(window))
+	out := make([]*genai.Content, len(window))
 	copy(out, window)
 	return out
 }
 
 // Get returns a snapshot of the current window for key, or nil if absent.
-func (h *History) Get(key historyKey) []anthropic.MessageParam {
+func (h *History) Get(key historyKey) []*genai.Content {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	window := h.messages[key]
 	if window == nil {
 		return nil
 	}
-	out := make([]anthropic.MessageParam, len(window))
+	out := make([]*genai.Content, len(window))
 	copy(out, window)
 	return out
 }

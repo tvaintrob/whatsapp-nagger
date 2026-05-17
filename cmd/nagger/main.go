@@ -76,7 +76,11 @@ func main() {
 	defer memberStore.Close()
 
 	history := agent.NewHistory()
-	mainAgent := agent.NewAgent(store, txStore, groupStore, memberStore, history)
+	mainAgent, err := agent.NewAgent(context.Background(), store, txStore, groupStore, memberStore, history)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Failed to init main agent: %v\n", err)
+		os.Exit(1)
+	}
 
 	// --- Single HTTP mux for all endpoints ---
 	mux := http.NewServeMux()
@@ -144,7 +148,11 @@ func main() {
 	}
 
 	// Two-agent dispatcher: routes by groups.onboarding_state per message (D1).
-	onboardingAgent := agent.NewOnboardingAgent(groupStore, memberStore, history, m)
+	onboardingAgent, err := agent.NewOnboardingAgent(context.Background(), groupStore, memberStore, history, m)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Failed to init onboarding agent: %v\n", err)
+		os.Exit(1)
+	}
 	dispatcher := agent.NewDispatcher(groupStore, mainAgent, onboardingAgent, m)
 
 	// Start the single HTTP server.

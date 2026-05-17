@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"database/sql"
+	"os"
 	"path/filepath"
 	"testing"
 
@@ -69,6 +70,12 @@ func setupDispatchStores(t *testing.T) (string, *db.GroupStore) {
 // Anthropic call fails (no key in CI).
 func newDispatchTestEnv(t *testing.T) (*Dispatcher, *db.GroupStore, *History, *recordingMessenger) {
 	t.Helper()
+	// Gemini's client constructor refuses an empty key, so seed a fake one.
+	// The dispatcher tests assert on routing/history side-effects that occur
+	// BEFORE any network call — the API never actually has to be reachable.
+	if os.Getenv("GEMINI_API_KEY") == "" {
+		t.Setenv("GEMINI_API_KEY", "test-key")
+	}
 	dbPath, gs := setupDispatchStores(t)
 	store, err := db.NewTaskStore(dbPath)
 	if err != nil {
@@ -77,14 +84,20 @@ func newDispatchTestEnv(t *testing.T) (*Dispatcher, *db.GroupStore, *History, *r
 	t.Cleanup(func() { store.Close() })
 
 	history := NewHistory()
-	main := &Agent{store: store, history: history}
 	ms, err := db.NewMemberStore(dbPath)
 	if err != nil {
 		t.Fatalf("NewMemberStore: %v", err)
 	}
 	t.Cleanup(func() { ms.Close() })
+	main, err := NewAgent(context.Background(), store, nil, gs, ms, history)
+	if err != nil {
+		t.Fatalf("NewAgent: %v", err)
+	}
 	rec := &recordingMessenger{}
-	onb := NewOnboardingAgent(gs, ms, history, rec)
+	onb, err := NewOnboardingAgent(context.Background(), gs, ms, history, rec)
+	if err != nil {
+		t.Fatalf("NewOnboardingAgent: %v", err)
+	}
 	return NewDispatcher(gs, main, onb, rec), gs, history, rec
 }
 
