@@ -360,7 +360,7 @@ func (a *Agent) HandleMessage(ctx context.Context, groupID, sender, text string)
 
 	for {
 		message, err := a.client.Messages.New(ctx, anthropic.MessageNewParams{
-			Model:     "claude-haiku-4-5-20251001",
+			Model:     "claude-sonnet-4-6",
 			MaxTokens: 1024,
 			System:    []anthropic.TextBlockParam{{Text: systemPrompt}},
 			Messages:  window,

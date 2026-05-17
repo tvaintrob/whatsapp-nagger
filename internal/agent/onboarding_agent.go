@@ -63,7 +63,7 @@ func (o *OnboardingAgent) Handle(ctx context.Context, groupID, sender, text stri
 
 	for {
 		message, err := o.client.Messages.New(ctx, anthropic.MessageNewParams{
-			Model:     "claude-haiku-4-5-20251001",
+			Model:     "claude-sonnet-4-6",
 			MaxTokens: 1024,
 			System:    []anthropic.TextBlockParam{{Text: systemPrompt}},
 			Messages:  window,
