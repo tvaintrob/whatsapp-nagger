@@ -23,6 +23,7 @@ var migrations = []Migration{
 	{ID: 2, Name: "backfill_tenant_zero", Up: migrate002BackfillTenantZero},
 	{ID: 3, Name: "metadata_composite_pk", Up: migrate003MetadataCompositePK},
 	{ID: 4, Name: "per_group_task_seq", Up: migrate004PerGroupTaskSeq},
+	{ID: 5, Name: "tx_identifier", Up: migrate005TxIdentifier},
 }
 
 func firstLine(s string) string {

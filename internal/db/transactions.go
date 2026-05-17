@@ -17,17 +17,22 @@ import (
 // Transaction is a normalized credit card / bank transaction ingested from
 // an external scraper (e.g. israeli-bank-scrapers for Cal / Max).
 type Transaction struct {
-	ID          string  `json:"id"`           // stable hash, see ComputeTxID
-	Provider    string  `json:"provider"`     // "cal", "max", ...
+	ID          string  `json:"id"`         // stable hash, see ComputeTxID
+	Provider    string  `json:"provider"`   // "cal", "max", ...
 	CardLast4   string  `json:"card_last4"`
-	PostedAt    string  `json:"posted_at"`    // ISO-8601 date or datetime
-	AmountILS   float64 `json:"amount_ils"`   // negative = charge
+	PostedAt    string  `json:"posted_at"`  // ISO-8601 date or datetime
+	AmountILS   float64 `json:"amount_ils"` // negative = charge
 	Description string  `json:"description"`
 	Memo        string  `json:"memo,omitempty"`
 	Category    string  `json:"category,omitempty"`
-	Status      string  `json:"status"`       // "pending" | "posted"
-	RawJSON     string  `json:"raw_json,omitempty"`
-	IngestedAt  string  `json:"ingested_at,omitempty"`
+	Status      string  `json:"status"` // "pending" | "posted"
+	// Identifier is the provider-supplied stable id (Max ARN, Cal trnIntId).
+	// When non-empty, UpsertBatch uses it to match the existing pending row
+	// when the posted version arrives, so the row gets updated in place
+	// instead of duplicated under a new description-based hash.
+	Identifier string `json:"identifier,omitempty"`
+	RawJSON    string `json:"raw_json,omitempty"`
+	IngestedAt string `json:"ingested_at,omitempty"`
 }
 
 // IngestRun is a single invocation of a scraper provider. ingest_runs is
@@ -112,12 +117,23 @@ func ComputeTxID(provider, cardLast4, postedAt string, amountILS float64, descri
 	return hex.EncodeToString(sum[:16]) // 128-bit prefix is plenty
 }
 
-// UpsertBatch inserts transactions for groupID inside a single transaction,
-// skipping rows whose ID already exists. Returns (inserted, skipped).
+// UpsertBatch inserts transactions for groupID inside a single transaction.
+// Returns (inserted, skipped). Behavior per row:
 //
-// For each incoming Transaction, if ID is empty it will be computed.
-// If a row with the same ID already exists but with different fields, it is
-// left untouched (we trust historical data over re-fetches to avoid flapping).
+//   - If tx.Identifier matches an existing row's (provider, identifier) and
+//     that row is pending while the new tx is posted, the existing row is
+//     UPDATED in place (status, posted_at, amount, description, memo,
+//     category, raw_json). This is the pending → posted upgrade path.
+//   - If the identifier matches but no upgrade is needed (both pending, or
+//     existing already posted), the row is left alone.
+//   - Otherwise the row is inserted by id. On id conflict (same hash) the
+//     existing row is left alone, but if it has no identifier yet and the
+//     new tx provides one, the identifier column is backfilled so future
+//     ingests can find it via the identifier path.
+//
+// We trust historical data over re-fetches by default (avoid flapping) —
+// the only in-place mutation is the pending → posted upgrade and the
+// identifier backfill.
 func (s *TxStore) UpsertBatch(groupID string, txs []Transaction) (inserted, skipped int, err error) {
 	if len(txs) == 0 {
 		return 0, 0, nil
@@ -133,28 +149,79 @@ func (s *TxStore) UpsertBatch(groupID string, txs []Transaction) (inserted, skip
 		}
 	}()
 
-	stmt, err := dbTx.Prepare(`
+	insertStmt, err := dbTx.Prepare(`
 		INSERT INTO transactions
-		  (id, group_id, provider, card_last4, posted_at, amount_ils, description, memo, category, status, raw_json)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		  (id, group_id, provider, card_last4, posted_at, amount_ils, description, memo, category, status, identifier, raw_json)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO NOTHING
 	`)
 	if err != nil {
-		return 0, 0, fmt.Errorf("prepare: %w", err)
+		return 0, 0, fmt.Errorf("prepare insert: %w", err)
 	}
-	defer stmt.Close()
+	defer insertStmt.Close()
+
+	lookupStmt, err := dbTx.Prepare(`
+		SELECT id, status FROM transactions WHERE provider = ? AND identifier = ?
+	`)
+	if err != nil {
+		return 0, 0, fmt.Errorf("prepare lookup: %w", err)
+	}
+	defer lookupStmt.Close()
+
+	upgradeStmt, err := dbTx.Prepare(`
+		UPDATE transactions
+		   SET posted_at = ?, amount_ils = ?, description = ?, memo = ?,
+		       category = ?, status = ?, raw_json = ?
+		 WHERE id = ?
+	`)
+	if err != nil {
+		return 0, 0, fmt.Errorf("prepare upgrade: %w", err)
+	}
+	defer upgradeStmt.Close()
+
+	backfillIdentStmt, err := dbTx.Prepare(`
+		UPDATE transactions SET identifier = ? WHERE id = ? AND identifier = ''
+	`)
+	if err != nil {
+		return 0, 0, fmt.Errorf("prepare backfill: %w", err)
+	}
+	defer backfillIdentStmt.Close()
 
 	for i := range txs {
 		t := &txs[i]
-		if t.ID == "" {
-			t.ID = ComputeTxID(t.Provider, t.CardLast4, t.PostedAt, t.AmountILS, t.Description, t.Memo)
-		}
 		if t.Status == "" {
 			t.Status = "posted"
 		}
-		res, execErr := stmt.Exec(
+		if t.ID == "" {
+			t.ID = ComputeTxID(t.Provider, t.CardLast4, t.PostedAt, t.AmountILS, t.Description, t.Memo)
+		}
+
+		// Identifier-based path: find any existing row for this provider+identifier.
+		if t.Identifier != "" {
+			var existingID, existingStatus string
+			scanErr := lookupStmt.QueryRow(t.Provider, t.Identifier).Scan(&existingID, &existingStatus)
+			if scanErr == nil {
+				if existingStatus == "pending" && t.Status == "posted" {
+					if _, upErr := upgradeStmt.Exec(
+						t.PostedAt, t.AmountILS, t.Description, t.Memo,
+						t.Category, t.Status, t.RawJSON, existingID,
+					); upErr != nil {
+						err = fmt.Errorf("upgrade tx %s: %w", existingID, upErr)
+						return 0, 0, err
+					}
+				}
+				skipped++
+				continue
+			} else if scanErr != sql.ErrNoRows {
+				err = fmt.Errorf("lookup tx by identifier %s/%s: %w", t.Provider, t.Identifier, scanErr)
+				return 0, 0, err
+			}
+		}
+
+		// Hash-based insert (with identifier backfill on collision).
+		res, execErr := insertStmt.Exec(
 			t.ID, groupID, t.Provider, t.CardLast4, t.PostedAt, t.AmountILS,
-			t.Description, t.Memo, t.Category, t.Status, t.RawJSON,
+			t.Description, t.Memo, t.Category, t.Status, t.Identifier, t.RawJSON,
 		)
 		if execErr != nil {
 			err = fmt.Errorf("insert tx %s: %w", t.ID, execErr)
@@ -163,9 +230,15 @@ func (s *TxStore) UpsertBatch(groupID string, txs []Transaction) (inserted, skip
 		n, _ := res.RowsAffected()
 		if n > 0 {
 			inserted++
-		} else {
-			skipped++
+			continue
 		}
+		if t.Identifier != "" {
+			if _, bfErr := backfillIdentStmt.Exec(t.Identifier, t.ID); bfErr != nil {
+				err = fmt.Errorf("backfill identifier %s: %w", t.ID, bfErr)
+				return 0, 0, err
+			}
+		}
+		skipped++
 	}
 
 	if err = dbTx.Commit(); err != nil {

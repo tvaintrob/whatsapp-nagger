@@ -8,6 +8,10 @@ export interface NormalizedTransaction {
   memo?: string;
   category?: string;
   status?: "pending" | "posted";
+  // Provider-supplied stable id (Max's ARN, Cal's trnIntId). When present,
+  // the bot uses it to upgrade an existing pending row to posted in place,
+  // even if the description was rewritten on settlement.
+  identifier?: string;
 }
 
 export interface IngestPayload {

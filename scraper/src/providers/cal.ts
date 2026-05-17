@@ -78,9 +78,11 @@ export async function scrapeCal(
   for (const account of kept) {
     const cardLast4 = lastFour(account.accountNumber);
     for (const tx of account.txns) {
-      // Skip pending: Cal rewrites the description on settlement (e.g. strips
-      // "<City> <CountryCode>" off foreign charges), which changes the dedup
-      // hash and produces a duplicate row when the charge later posts.
+      // Cal sets `identifier` only on posted (settled) rows — pending rows
+      // come back with identifier=undefined. Without a stable id we can't
+      // collapse a pending → posted upgrade, and Cal also rewrites the
+      // description on settlement, which changes the description-based hash.
+      // So we skip pending entirely; Cal posts within ~1 day.
       if (tx.status === TransactionStatuses.Pending) {
         skippedPending++;
         continue;
@@ -110,6 +112,7 @@ function normalizeTx(
   // negative for debits, positive for credits. That matches our Go schema.
   const amountILS = Number(tx.chargedAmount);
   const postedAt = isoDate(tx.date);
+  const identifier = tx.identifier != null ? String(tx.identifier) : undefined;
 
   return {
     card_last4: cardLast4,
@@ -119,6 +122,7 @@ function normalizeTx(
     memo: (tx.memo ?? "").trim() || undefined,
     category: tx.category,
     status: "posted",
+    identifier,
   };
 }
 
