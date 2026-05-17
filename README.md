@@ -82,7 +82,7 @@ cp .env.example .env
 cp personas.md.example personas.md
 ```
 
-Edit `.env` and add your `ANTHROPIC_API_KEY`. Edit `personas.md` with your family members (see [Personas](#personas) below).
+Edit `.env` and add your `GEMINI_API_KEY`. Edit `personas.md` with your family members (see [Personas](#personas) below).
 
 ### 2. Run in terminal mode
 
@@ -149,7 +149,7 @@ The bot loads personas from (in order of priority):
 
 | Variable | Description | Default |
 |----------|-------------|---------|
-| `ANTHROPIC_API_KEY` | Your Anthropic API key | required |
+| `GEMINI_API_KEY` | Your Google Gemini API key | required |
 | `MESSENGER` | `terminal` or `whatsapp` | `terminal` |
 | `WHATSAPP_GROUP_JID` | Target group JID (e.g. `120363...@g.us`) | empty = discovery mode |
 | `WHATSAPP_PHONE` | Phone number for pairing (international format) | required for WhatsApp |
@@ -257,7 +257,7 @@ fly volumes create nagger_data --region fra --size 1
 
 # Set secrets
 fly secrets set \
-  ANTHROPIC_API_KEY=sk-... \
+  GEMINI_API_KEY=AIza... \
   WHATSAPP_GROUP_JID=120363...@g.us \
   WHATSAPP_PHONE=972501234567 \
   DIGEST_HOUR=08:30 \

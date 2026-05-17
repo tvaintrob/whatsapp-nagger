@@ -5,16 +5,21 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/anthropics/anthropic-sdk-go"
+	"google.golang.org/genai"
 
 	"github.com/lizozom/whatsapp-nagger/internal/db"
 )
 
-func toolNames(tools []anthropic.ToolUnionParam) []string {
-	out := make([]string, 0, len(tools))
+func toolNames(tools []*genai.Tool) []string {
+	var out []string
 	for _, t := range tools {
-		if t.OfTool != nil {
-			out = append(out, t.OfTool.Name)
+		if t == nil {
+			continue
+		}
+		for _, fn := range t.FunctionDeclarations {
+			if fn != nil {
+				out = append(out, fn.Name)
+			}
 		}
 	}
 	return out
@@ -114,7 +119,7 @@ func TestBuildSystemPrompt_LocksToHebrew(t *testing.T) {
 	prompt := buildSystemPrompt(group, []db.Member{
 		{GroupID: group.ID, WhatsAppID: "100000000001", DisplayName: "Alice"},
 	})
-	if !strings.Contains(prompt, "כל הפלט המילולי שלך חייב להיות בעברית") {
+	if !strings.Contains(prompt, "קבוצה זו דוברת עברית. ענה רק בעברית") {
 		t.Error("Hebrew lock instruction missing")
 	}
 }
@@ -122,7 +127,7 @@ func TestBuildSystemPrompt_LocksToHebrew(t *testing.T) {
 func TestBuildSystemPrompt_NoLockForEnglish(t *testing.T) {
 	group := &db.Group{ID: "120363TT05@g.us", Language: "en", Timezone: "Asia/Jerusalem"}
 	prompt := buildSystemPrompt(group, nil)
-	if strings.Contains(prompt, "כל הפלט המילולי שלך חייב להיות בעברית") {
+	if strings.Contains(prompt, "קבוצה זו דוברת עברית. ענה רק בעברית") {
 		t.Error("English group should not have Hebrew lock")
 	}
 }

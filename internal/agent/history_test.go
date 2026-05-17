@@ -4,11 +4,14 @@ import (
 	"fmt"
 	"testing"
 
-	"github.com/anthropics/anthropic-sdk-go"
+	"google.golang.org/genai"
 )
 
-func userMsg(text string) anthropic.MessageParam {
-	return anthropic.NewUserMessage(anthropic.NewTextBlock(text))
+func userMsg(text string) *genai.Content {
+	return &genai.Content{
+		Role:  "user",
+		Parts: []*genai.Part{{Text: text}},
+	}
 }
 
 func TestHistoryAppendIsolatedPerKey(t *testing.T) {

@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"database/sql"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -13,10 +14,15 @@ import (
 )
 
 // newOnboardingTestAgent builds an OnboardingAgent against a freshly-migrated
-// temp DB. The Anthropic client is constructed but never invoked — these tests
+// temp DB. The Gemini client is constructed but never invoked — these tests
 // drive the tool handlers directly via executeTool.
 func newOnboardingTestAgent(t *testing.T) (*OnboardingAgent, *db.GroupStore, *db.MemberStore) {
 	t.Helper()
+	// Gemini's client constructor refuses an empty key, so seed a fake one —
+	// the network is never touched in these tool-handler tests.
+	if os.Getenv("GEMINI_API_KEY") == "" {
+		t.Setenv("GEMINI_API_KEY", "test-key")
+	}
 	dbPath := filepath.Join(t.TempDir(), "test.db")
 
 	taskStore, err := db.NewTaskStore(dbPath)
@@ -51,7 +57,10 @@ func newOnboardingTestAgent(t *testing.T) (*OnboardingAgent, *db.GroupStore, *db
 	t.Cleanup(func() { ms.Close() })
 
 	rec := &recordingMessenger{}
-	o := NewOnboardingAgent(gs, ms, NewHistory(), rec)
+	o, err := NewOnboardingAgent(context.Background(), gs, ms, NewHistory(), rec)
+	if err != nil {
+		t.Fatalf("NewOnboardingAgent: %v", err)
+	}
 	return o, gs, ms
 }
 
