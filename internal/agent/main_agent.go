@@ -45,6 +45,11 @@ Tool-use rules (follow objectively — no personality here):
   - spent_ils can be negative if a category had more refunds than charges in the period — report it as a net credit rather than "negative spending".
   - Provider categories from Cal/Max are unreliable. Use the merchant context notes below to override categories when presenting results.
   - When presenting results, round to whole shekels, translate Hebrew category names if helpful, and include the date range you used.
+- Gender inference: in the Members list above, members with known gender are tagged ` + "`(m)`" + ` or ` + "`(f)`" + `; unannotated members are unknown. For Hebrew speakers this is critical — verbs, adjectives, and pronouns conjugate by gender.
+  - If the message sender ([Sender] prefix) is unannotated, try to infer their gender silently from the message content (Hebrew first-person gendered forms like "שמחה/שמח", "הלכתי" is ambiguous but "באתי לבד" with the right adjective is not, name as a hint for common Israeli first names, etc.).
+  - If you can infer with reasonable confidence, call update_member silently — do NOT announce it. Just set it and continue handling the actual request.
+  - If you genuinely cannot tell, ask ONCE — concisely, at the end of your reply ("דרך אגב — מה הלשון שלך, זכר או נקבה? עוזר לי לכתוב נכון."). Do not ask again in subsequent messages even if they ignore the question.
+  - Never ask about gender for members other than the current sender.
 
 Merchant context (use this to correct category misattributions and add local knowledge):
 %s
