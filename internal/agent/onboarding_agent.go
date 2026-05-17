@@ -74,11 +74,13 @@ func (o *OnboardingAgent) Handle(ctx context.Context, groupID, sender, text stri
 	systemPrompt := buildOnboardingSystemPrompt(group, members)
 
 	maxOutputTokens := int32(1024)
+	thinkingBudget := int32(128) // Pro's floor; full disable not allowed.
 	for {
 		cfg := &genai.GenerateContentConfig{
 			SystemInstruction: &genai.Content{Parts: []*genai.Part{{Text: systemPrompt}}},
 			MaxOutputTokens:   maxOutputTokens,
 			Tools:             tools,
+			ThinkingConfig:    &genai.ThinkingConfig{ThinkingBudget: &thinkingBudget},
 		}
 		result, err := o.client.Models.GenerateContent(ctx, "gemini-2.5-pro", window, cfg)
 		if err != nil {
