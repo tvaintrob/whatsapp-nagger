@@ -210,15 +210,18 @@ var toolAddMember = anthropic.ToolUnionParam{OfTool: &anthropic.ToolParam{
 var toolUpdateMember = anthropic.ToolUnionParam{OfTool: &anthropic.ToolParam{
 	Name: "update_member",
 	Description: anthropic.String(
-		"Rename an existing member. Cascades to tasks: any pending task assigned to the old name " +
-			"will be reassigned to the new name. Done tasks keep their original assignee (historical record).",
+		"Update an existing member's profile. At least one of `display_name` or `gender` must be supplied. " +
+			"Renaming cascades to tasks: any pending task assigned to the old name will be reassigned to the new name. " +
+			"Done tasks keep their original assignee (historical record). " +
+			"Gender is used to conjugate Hebrew replies addressed to this member.",
 	),
 	InputSchema: anthropic.ToolInputSchemaParam{
 		Properties: map[string]any{
 			"whatsapp_id":  map[string]any{"type": "string", "description": "Target member's WhatsApp ID (international format, no '+')."},
-			"display_name": map[string]any{"type": "string", "description": "New display name."},
+			"display_name": map[string]any{"type": "string", "description": "New display name. Optional."},
+			"gender":       map[string]any{"type": "string", "enum": []string{"m", "f", "u"}, "description": "Gender for Hebrew conjugation: 'm' (masculine), 'f' (feminine), 'u' (unknown/unspecified). Optional."},
 		},
-		Required: []string{"whatsapp_id", "display_name"},
+		Required: []string{"whatsapp_id"},
 	},
 }}
 

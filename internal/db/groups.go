@@ -27,7 +27,16 @@ type Member struct {
 	GroupID     string
 	WhatsAppID  string
 	DisplayName string
-	CreatedAt   string
+	// Gender is one of "m", "f", or "u" (unknown). Used to conjugate Hebrew
+	// replies addressed to this member. "u" callers should fall back to
+	// neutral or plural phrasing.
+	Gender    string
+	CreatedAt string
+}
+
+// validGender reports whether g is a recognized gender token.
+func validGender(g string) bool {
+	return g == "m" || g == "f" || g == "u"
 }
 
 // GroupStore manages the groups table.
@@ -278,7 +287,7 @@ func (s *MemberStore) Close() error {
 // List returns members of a group ordered by created_at ascending.
 func (s *MemberStore) List(ctx context.Context, groupID string) ([]Member, error) {
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT group_id, whatsapp_id, COALESCE(display_name, ''), created_at
+		SELECT group_id, whatsapp_id, COALESCE(display_name, ''), gender, created_at
 		FROM members WHERE group_id = ?
 		ORDER BY created_at ASC`, groupID,
 	)
@@ -289,7 +298,7 @@ func (s *MemberStore) List(ctx context.Context, groupID string) ([]Member, error
 	var ms []Member
 	for rows.Next() {
 		var m Member
-		if err := rows.Scan(&m.GroupID, &m.WhatsAppID, &m.DisplayName, &m.CreatedAt); err != nil {
+		if err := rows.Scan(&m.GroupID, &m.WhatsAppID, &m.DisplayName, &m.Gender, &m.CreatedAt); err != nil {
 			return nil, fmt.Errorf("scan member: %w", err)
 		}
 		ms = append(ms, m)
@@ -312,6 +321,27 @@ func (s *MemberStore) Upsert(ctx context.Context, groupID string, m Member) erro
 	)
 	if err != nil {
 		return fmt.Errorf("upsert member %s/%s: %w", groupID, m.WhatsAppID, err)
+	}
+	return nil
+}
+
+// UpdateGender sets a member's gender. Accepts "m", "f", or "u".
+// Returns an error if the row doesn't exist or the gender is invalid.
+func (s *MemberStore) UpdateGender(ctx context.Context, groupID, whatsappID, gender string) error {
+	if !validGender(gender) {
+		return fmt.Errorf("invalid gender %q: must be 'm', 'f', or 'u'", gender)
+	}
+	res, err := s.db.ExecContext(ctx, `
+		UPDATE members SET gender = ?
+		WHERE group_id = ? AND whatsapp_id = ?`,
+		gender, groupID, whatsappID,
+	)
+	if err != nil {
+		return fmt.Errorf("update member gender %s/%s: %w", groupID, whatsappID, err)
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return fmt.Errorf("member %s not found in group %s", whatsappID, groupID)
 	}
 	return nil
 }

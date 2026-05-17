@@ -87,7 +87,15 @@ func buildSystemPrompt(group *db.Group, members []db.Member) string {
 	if len(members) > 0 {
 		var parts []string
 		for _, m := range members {
-			parts = append(parts, m.DisplayName)
+			// Annotate gender when known so the LLM can conjugate Hebrew
+			// correctly when addressing this member. 'u' is omitted to keep
+			// the line readable — fall back to neutral/plural phrasing.
+			switch m.Gender {
+			case "m", "f":
+				parts = append(parts, fmt.Sprintf("%s (%s)", m.DisplayName, m.Gender))
+			default:
+				parts = append(parts, m.DisplayName)
+			}
 		}
 		memberLine = strings.Join(parts, ", ")
 	} else if raw := LoadPersonas(); raw != "" {
@@ -115,8 +123,9 @@ func buildSystemPrompt(group *db.Group, members []db.Member) string {
 			"- Reply ONLY in Hebrew. Every text reply and the digest format must be in Hebrew.\n" +
 			"- Use natural conversational Israeli Hebrew (עברית מדוברת), NOT a stiff English-to-Hebrew translation. " +
 			"The same sarcastic-Israeli-engineer persona — just in Hebrew, the way an actual Israeli would speak.\n" +
-			"- Avoid clunky slash forms like 'פתח/י' or 'תסדר/י'. Pick ONE form when you know the gender from context, " +
-			"or rephrase to plural ('תגידו', 'תסדרו') or impersonal ('צריך לסדר', 'הגיע הזמן ל...') when you don't.\n" +
+			"- Avoid clunky slash forms like 'פתח/י' or 'תסדר/י'. Each member in the Members list is annotated " +
+			"`(m)` (masculine) or `(f)` (feminine) when known — use that to pick ONE conjugated form when addressing them. " +
+			"For members without an annotation, rephrase to plural ('תגידו', 'תסדרו') or impersonal ('צריך לסדר', 'הגיע הזמן ל...').\n" +
 			"- No English words mixed in (no 'flex', no 'ok', no 'check it out'). Use Hebrew equivalents.\n" +
 			"- Keep it tight — short sentences, real spoken Hebrew, not literary."
 	}
@@ -778,14 +787,19 @@ func (a *Agent) toolUpdateMember(groupID string, inputJSON []byte) (string, erro
 	var input struct {
 		WhatsAppID  string `json:"whatsapp_id"`
 		DisplayName string `json:"display_name"`
+		Gender      string `json:"gender"`
 	}
 	if err := json.Unmarshal(inputJSON, &input); err != nil {
 		return "", fmt.Errorf("parse input: %w", err)
 	}
 	input.WhatsAppID = strings.TrimSpace(input.WhatsAppID)
 	input.DisplayName = strings.TrimSpace(input.DisplayName)
-	if input.WhatsAppID == "" || input.DisplayName == "" {
-		return "", fmt.Errorf("both whatsapp_id and display_name are required")
+	input.Gender = strings.TrimSpace(input.Gender)
+	if input.WhatsAppID == "" {
+		return "", fmt.Errorf("whatsapp_id is required")
+	}
+	if input.DisplayName == "" && input.Gender == "" {
+		return "", fmt.Errorf("at least one of display_name or gender must be provided")
 	}
 	ctx := context.Background()
 	current, err := a.members.List(ctx, groupID)
@@ -793,26 +807,45 @@ func (a *Agent) toolUpdateMember(groupID string, inputJSON []byte) (string, erro
 		return "", err
 	}
 	var oldName string
+	if !memberExists(current, input.WhatsAppID) {
+		return "", fmt.Errorf("member %s not found in this group", input.WhatsAppID)
+	}
 	for _, m := range current {
 		if m.WhatsAppID == input.WhatsAppID {
 			oldName = m.DisplayName
 			break
 		}
 	}
-	if oldName == "" && !memberExists(current, input.WhatsAppID) {
-		return "", fmt.Errorf("member %s not found in this group", input.WhatsAppID)
-	}
-	if err := a.members.UpdateName(ctx, groupID, input.WhatsAppID, input.DisplayName); err != nil {
-		return "", err
-	}
-	// Cascade: rename pending tasks assigned to the old display_name. Done
-	// tasks keep history. Skip if oldName is empty (was previously unnamed).
+
 	var reassigned int64
-	if oldName != "" && oldName != input.DisplayName {
-		reassigned, _ = a.store.ReassignPending(groupID, oldName, input.DisplayName)
+	if input.DisplayName != "" {
+		if err := a.members.UpdateName(ctx, groupID, input.WhatsAppID, input.DisplayName); err != nil {
+			return "", err
+		}
+		// Cascade: rename pending tasks assigned to the old display_name. Done
+		// tasks keep history. Skip if oldName is empty (was previously unnamed).
+		if oldName != "" && oldName != input.DisplayName {
+			reassigned, _ = a.store.ReassignPending(groupID, oldName, input.DisplayName)
+		}
 	}
-	return fmt.Sprintf(`{"whatsapp_id": %q, "display_name": %q, "tasks_reassigned": %d}`,
-		input.WhatsAppID, input.DisplayName, reassigned), nil
+	if input.Gender != "" {
+		if err := a.members.UpdateGender(ctx, groupID, input.WhatsAppID, input.Gender); err != nil {
+			return "", err
+		}
+	}
+
+	out := map[string]any{
+		"whatsapp_id":      input.WhatsAppID,
+		"tasks_reassigned": reassigned,
+	}
+	if input.DisplayName != "" {
+		out["display_name"] = input.DisplayName
+	}
+	if input.Gender != "" {
+		out["gender"] = input.Gender
+	}
+	b, _ := json.Marshal(out)
+	return string(b), nil
 }
 
 func (a *Agent) toolRemoveMember(groupID string, inputJSON []byte) (string, error) {

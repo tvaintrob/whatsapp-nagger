@@ -111,7 +111,7 @@ func TestToolUpdateMember_CascadesToTaskAssignee(t *testing.T) {
 	if err != nil {
 		t.Fatalf("update_member: %v", err)
 	}
-	if !strings.Contains(result, `"tasks_reassigned": 1`) {
+	if !strings.Contains(result, `"tasks_reassigned":1`) {
 		t.Errorf("expected 1 pending task reassigned, got: %s", result)
 	}
 	// Pending task → renamed.
@@ -123,6 +123,52 @@ func TestToolUpdateMember_CascadesToTaskAssignee(t *testing.T) {
 	done, _ := a.store.ListTasks(testGroupID, "", "done")
 	if len(done) != 1 || done[0].Assignee != "Alice" {
 		t.Errorf("done task should keep Alice: %+v", done)
+	}
+}
+
+func TestToolUpdateMember_SetsGender(t *testing.T) {
+	a, ms := newTestAgentWithMembers(t)
+	ctx := context.Background()
+	ms.Add(ctx, testGroupID, db.Member{GroupID: testGroupID, WhatsAppID: "100000000001", DisplayName: "Alice"})
+
+	input, _ := json.Marshal(map[string]any{"whatsapp_id": "100000000001", "gender": "f"})
+	result, err := a.ExecuteTool(testGroupID, "update_member", input)
+	if err != nil {
+		t.Fatalf("update_member: %v", err)
+	}
+	if !strings.Contains(result, `"gender":"f"`) {
+		t.Errorf("expected gender:f in result, got: %s", result)
+	}
+	mems, _ := ms.List(ctx, testGroupID)
+	if len(mems) != 1 || mems[0].Gender != "f" {
+		t.Errorf("expected gender f stored, got: %+v", mems)
+	}
+}
+
+func TestToolUpdateMember_RejectsInvalidGender(t *testing.T) {
+	a, ms := newTestAgentWithMembers(t)
+	ctx := context.Background()
+	ms.Add(ctx, testGroupID, db.Member{GroupID: testGroupID, WhatsAppID: "100000000001", DisplayName: "Alice"})
+
+	input, _ := json.Marshal(map[string]any{"whatsapp_id": "100000000001", "gender": "x"})
+	_, err := a.ExecuteTool(testGroupID, "update_member", input)
+	if err == nil {
+		t.Fatal("expected error for invalid gender")
+	}
+	if !strings.Contains(err.Error(), "invalid gender") {
+		t.Errorf("expected 'invalid gender' error, got: %v", err)
+	}
+}
+
+func TestToolUpdateMember_RequiresAtLeastOneField(t *testing.T) {
+	a, ms := newTestAgentWithMembers(t)
+	ctx := context.Background()
+	ms.Add(ctx, testGroupID, db.Member{GroupID: testGroupID, WhatsAppID: "100000000001", DisplayName: "Alice"})
+
+	input, _ := json.Marshal(map[string]any{"whatsapp_id": "100000000001"})
+	_, err := a.ExecuteTool(testGroupID, "update_member", input)
+	if err == nil {
+		t.Fatal("expected error when neither display_name nor gender provided")
 	}
 }
 
