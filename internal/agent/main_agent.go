@@ -366,8 +366,8 @@ func (a *Agent) HandleMessage(ctx context.Context, groupID, sender, text string)
 		Parts: []*genai.Part{{Text: userContent}},
 	})
 
-	maxOutputTokens := int32(1024)
-	thinkingBudget := int32(128) // Pro's floor; full disable not allowed. Keeps the model from burning the output budget on internal reasoning for short conversational turns.
+	maxOutputTokens := int32(2048)
+	thinkingBudget := int32(0) // Pro's floor; full disable not allowed. Keeps the model from burning the output budget on internal reasoning for short conversational turns.
 	for {
 		cfg := &genai.GenerateContentConfig{
 			SystemInstruction: &genai.Content{Parts: []*genai.Part{{Text: systemPrompt}}},
@@ -375,7 +375,7 @@ func (a *Agent) HandleMessage(ctx context.Context, groupID, sender, text string)
 			Tools:             tools,
 			ThinkingConfig:    &genai.ThinkingConfig{ThinkingBudget: &thinkingBudget},
 		}
-		result, err := a.client.Models.GenerateContent(ctx, "gemini-2.5-pro", window, cfg)
+		result, err := a.client.Models.GenerateContent(ctx, "gemini-2.5-flash", window, cfg)
 		if err != nil {
 			return "", fmt.Errorf("gemini api: %w", err)
 		}
