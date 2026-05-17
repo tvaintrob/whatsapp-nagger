@@ -33,7 +33,7 @@ func TestBuildTools_MainAlwaysOnIncluded(t *testing.T) {
 	group := &db.Group{ID: "120363TT01@g.us", FinancialEnabled: false}
 	names := toolNames(BuildTools(context.Background(), group, KindMain))
 
-	for _, n := range []string{"add_task", "list_tasks", "update_task", "delete_task", "dashboard_link"} {
+	for _, n := range []string{"add_task", "list_tasks", "update_task", "delete_task"} {
 		if !hasName(names, n) {
 			t.Errorf("missing always-on tool %q (got %v)", n, names)
 		}
@@ -44,7 +44,7 @@ func TestBuildTools_MainFinancialAbsentWhenDisabled(t *testing.T) {
 	group := &db.Group{ID: "120363TT02@g.us", FinancialEnabled: false}
 	names := toolNames(BuildTools(context.Background(), group, KindMain))
 
-	for _, n := range []string{"expenses_summary", "list_transactions"} {
+	for _, n := range []string{"expenses_summary", "list_transactions", "dashboard_link"} {
 		if hasName(names, n) {
 			t.Errorf("financial tool %q must be PHYSICALLY ABSENT when financial_enabled=false (got %v)", n, names)
 		}
@@ -81,12 +81,40 @@ func TestBuildTools_OnboardingIsExactlyTheFiveOnboardingTools(t *testing.T) {
 	}
 }
 
+func TestBuildSystemPrompt_NonFinancialOmitsDashboardAndExpenses(t *testing.T) {
+	group := &db.Group{ID: "120363TT07@g.us", Language: "en", FinancialEnabled: false, Timezone: "Asia/Jerusalem"}
+	prompt := buildSystemPrompt(group, nil)
+	if strings.Contains(prompt, "dashboard_link") {
+		t.Error("non-financial prompt should not mention dashboard_link")
+	}
+	if strings.Contains(prompt, "expenses_summary") {
+		t.Error("non-financial prompt should not mention expenses_summary")
+	}
+	if !strings.Contains(prompt, "does NOT have a dashboard") {
+		t.Error("non-financial prompt should include the no-dashboard anti-rule")
+	}
+}
+
+func TestBuildSystemPrompt_FinancialIncludesDashboardAndExpenses(t *testing.T) {
+	group := &db.Group{ID: "120363TT08@g.us", Language: "en", FinancialEnabled: true, Timezone: "Asia/Jerusalem"}
+	prompt := buildSystemPrompt(group, nil)
+	if !strings.Contains(prompt, "dashboard_link") {
+		t.Error("financial prompt should mention dashboard_link")
+	}
+	if !strings.Contains(prompt, "expenses_summary") {
+		t.Error("financial prompt should mention expenses_summary")
+	}
+	if strings.Contains(prompt, "does NOT have a dashboard") {
+		t.Error("financial prompt should not include the no-dashboard anti-rule")
+	}
+}
+
 func TestBuildSystemPrompt_LocksToHebrew(t *testing.T) {
 	group := &db.Group{ID: "120363TT04@g.us", Language: "he", Timezone: "Asia/Jerusalem"}
 	prompt := buildSystemPrompt(group, []db.Member{
 		{GroupID: group.ID, WhatsAppID: "100000000001", DisplayName: "Alice"},
 	})
-	if !strings.Contains(prompt, "Reply ONLY in Hebrew") {
+	if !strings.Contains(prompt, "כל הפלט המילולי שלך חייב להיות בעברית") {
 		t.Error("Hebrew lock instruction missing")
 	}
 }
@@ -94,7 +122,7 @@ func TestBuildSystemPrompt_LocksToHebrew(t *testing.T) {
 func TestBuildSystemPrompt_NoLockForEnglish(t *testing.T) {
 	group := &db.Group{ID: "120363TT05@g.us", Language: "en", Timezone: "Asia/Jerusalem"}
 	prompt := buildSystemPrompt(group, nil)
-	if strings.Contains(prompt, "Reply ONLY in Hebrew") {
+	if strings.Contains(prompt, "כל הפלט המילולי שלך חייב להיות בעברית") {
 		t.Error("English group should not have Hebrew lock")
 	}
 }

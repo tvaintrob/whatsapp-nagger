@@ -29,12 +29,14 @@ func BuildTools(ctx context.Context, group *db.Group, kind AgentKind) []anthropi
 
 func buildMainTools(group *db.Group) []anthropic.ToolUnionParam {
 	tools := []anthropic.ToolUnionParam{
-		toolAddTask, toolListTasks, toolUpdateTask, toolDeleteTask, toolDashboardLink,
+		toolAddTask, toolListTasks, toolUpdateTask, toolDeleteTask,
 		toolGetGroupSettings, toolUpdateGroupSettings,
 		toolAddMember, toolUpdateMember, toolRemoveMember,
 	}
+	// Dashboard + expense tools live on tenant zero only (NFR1). FinancialEnabled
+	// is the proxy gate — only tenant zero has it set in v1.
 	if group != nil && group.FinancialEnabled {
-		tools = append(tools, toolExpensesSummary, toolListTransactions)
+		tools = append(tools, toolDashboardLink, toolExpensesSummary, toolListTransactions)
 	}
 	return tools
 }
