@@ -290,6 +290,9 @@ func (wa *WhatsApp) gateInbound(ctx context.Context, chat types.JID) bool {
 			return false
 		}
 	}
+	// Never seed the bot's own phone as a "member" — otherwise onboarding
+	// asks the user to name the bot.
+	seed = wa.filterSelf(seed)
 
 	jid := chat.String()
 
@@ -309,6 +312,24 @@ func (wa *WhatsApp) gateInbound(ctx context.Context, chat types.JID) bool {
 	}
 
 	return true
+}
+
+// filterSelf returns phones with the bot's own number removed. The bot
+// participates in every group it's added to, but it's a system actor, not
+// a user — including it as a member would make onboarding ask a user to
+// pick a display_name for the bot itself.
+func (wa *WhatsApp) filterSelf(phones []string) []string {
+	if wa.client == nil || wa.client.Store == nil || wa.client.Store.ID == nil {
+		return phones
+	}
+	self := wa.client.Store.ID.User
+	out := phones[:0:0]
+	for _, p := range phones {
+		if p != self {
+			out = append(out, p)
+		}
+	}
+	return out
 }
 
 // dmRedirectNewSender is the bilingual reply sent when someone DMs the bot
