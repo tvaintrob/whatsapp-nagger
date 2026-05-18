@@ -129,6 +129,21 @@ func runDigestOnce(ctx context.Context, d DigestDeps) {
 		if !fire {
 			continue
 		}
+		// Skip if nothing to digest. Mark the date as sent anyway so the
+		// scheduler doesn't keep re-evaluating every tick for the rest of
+		// the day — a quiet day is a deliberate non-send, not a retry.
+		pending, err := d.Tasks.ListTasks(g.ID, "", "pending")
+		if err != nil {
+			slog.Error("digest: count pending", slog.String("group_id", g.ID), slog.String("error", err.Error()))
+			continue
+		}
+		if len(pending) == 0 {
+			if err := d.Tasks.SetMeta(g.ID, "last_digest_date", today); err != nil {
+				slog.Error("digest: mark skipped", slog.String("group_id", g.ID), slog.String("error", err.Error()))
+			}
+			slog.Info("digest skipped (no pending tasks)", slog.String("group_id", g.ID), slog.String("date", today))
+			continue
+		}
 		// Generate via the LLM — the per-group system prompt locks the
 		// language and shapes the digest format.
 		text, err := d.Agent.HandleMessage(ctx, g.ID, "System", "Generate the daily digest.")
