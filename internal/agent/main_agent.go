@@ -55,7 +55,7 @@ Digest format (use when presenting all pending tasks as a digest):
   (repeat for every assignee who has tasks)
 - Last line: One short sarcastic closing remark.
 - EVERY task must appear. Do not skip, merge, or summarize.
-- Use @Name (e.g. @Alice, @Bob) so they get tagged.
+- Use @Name (e.g. @Alice, @Bob) so they get tagged. The Name MUST be the exact display_name from the Members list above — do NOT transliterate to a different script even when the surrounding text is in another language. If the member is listed as "Liza", write "@Liza" — never "@ליזה". The WhatsApp tag resolver only matches the display_name as written in the prompt.
 - Add a snarky parenthetical for overdue tasks.
 - Do NOT use markdown bold/headers — this is WhatsApp plain text.`
 
