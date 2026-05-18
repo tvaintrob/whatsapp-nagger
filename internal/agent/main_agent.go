@@ -28,6 +28,7 @@ Timezone: %s
 
 Family members:
 %s
+Each member is listed with their whatsapp_id and (when known) gender. When a tool needs whatsapp_id (update_member, remove_member), look it up from this list — do not invent or guess phone numbers. The [Sender] prefix on each inbound message is a WhatsApp display name and may not match a member's display_name exactly (e.g. "Liza Katz" vs "Liza"); match by best fit and use the whatsapp_id from the matched row.
 
 Tool-use rules (follow objectively — no personality here):
 - If someone mentions a task, use add_task to log it. Convert relative dates ("tomorrow", "this week", "next Sunday") to absolute dates (YYYY-MM-DD) based on the current date.
@@ -141,17 +142,20 @@ func buildSystemPrompt(group *db.Group, members []db.Member) string {
 	if len(members) > 0 {
 		var parts []string
 		for _, m := range members {
-			// Annotate gender when known so the LLM can conjugate Hebrew
-			// correctly when addressing this member. 'u' is omitted to keep
-			// the line readable — fall back to neutral/plural phrasing.
-			switch m.Gender {
-			case "m", "f":
-				parts = append(parts, fmt.Sprintf("%s (%s)", m.DisplayName, m.Gender))
-			default:
-				parts = append(parts, m.DisplayName)
+			// Bulleted format per member: includes the WhatsApp ID so the
+			// agent can pass it to update_member / remove_member without
+			// guessing, plus the gender annotation when known so the LLM
+			// can conjugate Hebrew correctly. Gender 'u' (unknown) is
+			// omitted to keep the line readable — the agent's gender
+			// inference rule decides whether to ask or infer.
+			line := fmt.Sprintf("- %s (whatsapp_id: %s", m.DisplayName, m.WhatsAppID)
+			if m.Gender == "m" || m.Gender == "f" {
+				line += ", gender: " + m.Gender
 			}
+			line += ")"
+			parts = append(parts, line)
 		}
-		memberLine = strings.Join(parts, ", ")
+		memberLine = strings.Join(parts, "\n")
 	} else if raw := LoadPersonas(); raw != "" {
 		// Dev fallback: use personas.md content for tenant-zero color.
 		memberLine = raw
