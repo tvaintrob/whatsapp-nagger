@@ -595,6 +595,76 @@ func TestResolveMentionsEmptyPhones(t *testing.T) {
 	}
 }
 
+// --- RewritePhoneMentions tests ---
+
+func TestRewritePhoneMentions(t *testing.T) {
+	members := []db.Member{
+		{WhatsAppID: "972503344556", DisplayName: "Liza"},
+		{WhatsAppID: "972547084477", DisplayName: "Denis"},
+	}
+	cases := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{"basic whatsapp mention", "@972503344556 do the dishes", "@Liza do the dishes"},
+		{"two mentions in one message", "hey @972503344556 and @972547084477", "hey @Liza and @Denis"},
+		{"plus prefix", "@+972503344556 hi", "@Liza hi"},
+		{"dashes in body NOT rewritten (out of scope)", "@972-503-344-556 hi", "@972-503-344-556 hi"},
+		{"unknown phone left alone", "@999999999999 do this", "@999999999999 do this"},
+		{"longer adjacent digits not partial-matched", "see @9725033445566789 lol", "see @9725033445566789 lol"},
+		{"mention at end of string", "ping @972503344556", "ping @Liza"},
+		{"non-phone @mention untouched", "tell @Alice hi", "tell @Alice hi"},
+		{"hebrew @mention untouched", "תגיד ל@אליסה משהו", "תגיד ל@אליסה משהו"},
+		{"text with no @ untouched", "no mentions here", "no mentions here"},
+		{"empty text untouched", "", ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := RewritePhoneMentions(tc.in, members)
+			if got != tc.want {
+				t.Errorf("input %q\n got: %q\nwant: %q", tc.in, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestRewritePhoneMentions_PrefixCollision(t *testing.T) {
+	// One member's phone is a prefix of another's. The greedy-match-then-
+	// exact-lookup approach must NOT replace "@1234567890" inside
+	// "@12345678901234".
+	members := []db.Member{
+		{WhatsAppID: "1234567890", DisplayName: "Short"},
+		{WhatsAppID: "12345678901234", DisplayName: "Long"},
+	}
+	in := "hi @1234567890 and @12345678901234 done"
+	want := "hi @Short and @Long done"
+	if got := RewritePhoneMentions(in, members); got != want {
+		t.Errorf("got: %q\nwant: %q", got, want)
+	}
+}
+
+func TestRewritePhoneMentions_SkipsMembersWithoutDisplayName(t *testing.T) {
+	// An unnamed member's phone in text stays as-is (we have nothing to
+	// substitute). A named member in the same input is still rewritten.
+	members := []db.Member{
+		{WhatsAppID: "972503344556", DisplayName: ""}, // unnamed
+		{WhatsAppID: "972547084477", DisplayName: "Denis"},
+	}
+	in := "@972503344556 and @972547084477"
+	want := "@972503344556 and @Denis"
+	if got := RewritePhoneMentions(in, members); got != want {
+		t.Errorf("got: %q\nwant: %q", got, want)
+	}
+}
+
+func TestRewritePhoneMentions_EmptyMembersIsNoOp(t *testing.T) {
+	in := "@972503344556 hi"
+	if got := RewritePhoneMentions(in, nil); got != in {
+		t.Errorf("got: %q, want unchanged", got)
+	}
+}
+
 // --- System prompt content tests ---
 
 func TestSystemPromptContainsDigestFormat(t *testing.T) {

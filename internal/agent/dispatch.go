@@ -7,6 +7,7 @@ import (
 
 	"github.com/lizozom/whatsapp-nagger/internal/db"
 	"github.com/lizozom/whatsapp-nagger/internal/messenger"
+	"github.com/lizozom/whatsapp-nagger/internal/redact"
 )
 
 // Dispatcher routes inbound messages to either the main agent or the
@@ -46,7 +47,7 @@ func (d *Dispatcher) Handle(ctx context.Context, groupID, sender, text string) e
 		// guarantees a row exists for tenant zero, and the messenger's auto-create
 		// guarantees one for any allowlisted friend group.
 		slog.Info("dispatcher: no group row, defaulting to main",
-			slog.String("group_id", groupID))
+			slog.String("group_id", redact.JID(groupID)))
 		return d.handleMain(ctx, groupID, sender, text)
 	}
 
@@ -64,7 +65,7 @@ func (d *Dispatcher) Handle(ctx context.Context, groupID, sender, text string) e
 		// Last-active is observability — log and swallow rather than failing
 		// the message handle.
 		slog.Error("dispatcher: update last_active_at",
-			slog.String("group_id", groupID), slog.String("error", err.Error()))
+			slog.String("group_id", redact.JID(groupID)), slog.String("error", err.Error()))
 	}
 	return nil
 }

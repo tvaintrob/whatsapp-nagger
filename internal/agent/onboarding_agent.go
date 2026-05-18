@@ -14,6 +14,7 @@ import (
 
 	"github.com/lizozom/whatsapp-nagger/internal/db"
 	"github.com/lizozom/whatsapp-nagger/internal/messenger"
+	"github.com/lizozom/whatsapp-nagger/internal/redact"
 )
 
 // OnboardingAgent walks a newly-added group through bilingual setup
@@ -63,6 +64,7 @@ func (o *OnboardingAgent) Handle(ctx context.Context, groupID, sender, text stri
 	}
 
 	key := historyKey{GroupID: groupID, AgentKind: KindOnboarding}
+	text = RewritePhoneMentions(text, members)
 	userContent := fmt.Sprintf("[%s]: %s", sender, SanitizeUserInput(text))
 	window := o.history.Append(key, &genai.Content{
 		Role:  "user",
@@ -318,7 +320,7 @@ func (o *OnboardingAgent) toolCompleteOnboarding(ctx context.Context, groupID st
 		return "", false, err
 	}
 	o.history.Discard(historyKey{GroupID: groupID, AgentKind: KindOnboarding})
-	slog.Info("onboarding complete", slog.String("group_id", groupID))
+	slog.Info("onboarding complete", slog.String("group_id", redact.JID(groupID)))
 	return `{"status": "complete"}`, true, nil
 }
 

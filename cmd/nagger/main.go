@@ -17,6 +17,7 @@ import (
 	"github.com/lizozom/whatsapp-nagger/internal/db"
 	"github.com/lizozom/whatsapp-nagger/internal/ingest"
 	"github.com/lizozom/whatsapp-nagger/internal/messenger"
+	"github.com/lizozom/whatsapp-nagger/internal/redact"
 	"github.com/lizozom/whatsapp-nagger/internal/scheduler"
 )
 
@@ -215,7 +216,7 @@ func main() {
 
 		if err := dispatcher.Handle(context.Background(), msg.GroupID, msg.Sender, msg.Text); err != nil {
 			slog.Error("dispatch handle failed",
-				slog.String("group_id", msg.GroupID),
+				slog.String("group_id", redact.JID(msg.GroupID)),
 				slog.String("error", err.Error()))
 			m.Write(msg.GroupID, "Error: "+err.Error())
 		}

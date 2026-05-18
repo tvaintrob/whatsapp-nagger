@@ -364,6 +364,7 @@ func (a *Agent) HandleMessage(ctx context.Context, groupID, sender, text string)
 	systemPrompt := buildSystemPrompt(group, members)
 
 	key := historyKey{GroupID: groupID, AgentKind: KindMain}
+	text = RewritePhoneMentions(text, members)
 	userContent := fmt.Sprintf("[%s]: %s", sender, SanitizeUserInput(text))
 	window := a.history.Append(key, &genai.Content{
 		Role:  "user",
@@ -438,6 +439,55 @@ func toolResultToResponseMap(result string, toolErr error) map[string]any {
 		return obj
 	}
 	return map[string]any{"output": result}
+}
+
+// phoneMentionRe matches an @-mention whose body is a phone number, with
+// an optional leading '+'. Body is digits only (7-20 of them — WhatsApp
+// JIDs sit comfortably in this range). The trailing \b stops the match
+// from bleeding into a longer adjacent digit run or into following text.
+var phoneMentionRe = regexp.MustCompile(`@\+?\d{7,20}\b`)
+
+// RewritePhoneMentions rewrites inbound `@<whatsapp_id>` mentions into
+// `@<display_name>` using the group's member list. WhatsApp delivers @ tags
+// as raw phone numbers in the message body (e.g. "@972503344556 do the
+// dishes"); without this rewrite the LLM sees a number and can't tell who
+// the user is referring to.
+//
+// Edge cases handled:
+//   - Optional leading "+" in the mention body.
+//   - One member's phone being a digit-prefix of another's — the regex
+//     matches greedily and looks up by exact digits, so the shorter
+//     member can't claim a longer member's mention.
+//   - Mentions whose phone doesn't match any member — left untouched so
+//     the LLM sees the original text and can ignore the unknown @.
+//   - Members with empty display_name are skipped (nothing to map to).
+//
+// Hand-typed mentions with dashes or internal spaces (e.g. "@972-503-...")
+// are NOT supported — only the digits-only WhatsApp @ format and the
+// "+digits" variant.
+func RewritePhoneMentions(text string, members []db.Member) string {
+	if len(members) == 0 || !strings.Contains(text, "@") {
+		return text
+	}
+	phoneToName := make(map[string]string, len(members))
+	for _, m := range members {
+		if m.WhatsAppID == "" || m.DisplayName == "" {
+			continue
+		}
+		phoneToName[m.WhatsAppID] = m.DisplayName
+	}
+	if len(phoneToName) == 0 {
+		return text
+	}
+	return phoneMentionRe.ReplaceAllStringFunc(text, func(match string) string {
+		// match starts with '@', optionally followed by '+', then digits.
+		// Strip both prefixes to get the lookup key.
+		digits := strings.TrimPrefix(match[1:], "+")
+		if name, ok := phoneToName[digits]; ok {
+			return "@" + name
+		}
+		return match // unknown number — leave the raw @mention alone
+	})
 }
 
 // resolveMentionsWithPhones scans text for @Name patterns, resolves them using

@@ -21,6 +21,7 @@ import (
 	"github.com/lizozom/whatsapp-nagger/internal/agent"
 	"github.com/lizozom/whatsapp-nagger/internal/db"
 	"github.com/lizozom/whatsapp-nagger/internal/messenger"
+	"github.com/lizozom/whatsapp-nagger/internal/redact"
 )
 
 // TickInterval is how often each scheduler scans the groups table. Five
@@ -134,21 +135,21 @@ func runDigestOnce(ctx context.Context, d DigestDeps) {
 		// the day — a quiet day is a deliberate non-send, not a retry.
 		pending, err := d.Tasks.ListTasks(g.ID, "", "pending")
 		if err != nil {
-			slog.Error("digest: count pending", slog.String("group_id", g.ID), slog.String("error", err.Error()))
+			slog.Error("digest: count pending", slog.String("group_id", redact.JID(g.ID)), slog.String("error", err.Error()))
 			continue
 		}
 		if len(pending) == 0 {
 			if err := d.Tasks.SetMeta(g.ID, "last_digest_date", today); err != nil {
-				slog.Error("digest: mark skipped", slog.String("group_id", g.ID), slog.String("error", err.Error()))
+				slog.Error("digest: mark skipped", slog.String("group_id", redact.JID(g.ID)), slog.String("error", err.Error()))
 			}
-			slog.Info("digest skipped (no pending tasks)", slog.String("group_id", g.ID), slog.String("date", today))
+			slog.Info("digest skipped (no pending tasks)", slog.String("group_id", redact.JID(g.ID)), slog.String("date", today))
 			continue
 		}
 		// Generate via the LLM — the per-group system prompt locks the
 		// language and shapes the digest format.
 		text, err := d.Agent.HandleMessage(ctx, g.ID, "System", "Generate the daily digest.")
 		if err != nil {
-			slog.Error("digest: generate", slog.String("group_id", g.ID), slog.String("error", err.Error()))
+			slog.Error("digest: generate", slog.String("group_id", redact.JID(g.ID)), slog.String("error", err.Error()))
 			continue
 		}
 		resolved, mentions := agent.ResolveMentions(text)
@@ -159,13 +160,13 @@ func runDigestOnce(ctx context.Context, d DigestDeps) {
 			sendErr = d.Messenger.Write(g.ID, text)
 		}
 		if sendErr != nil {
-			slog.Error("digest: send", slog.String("group_id", g.ID), slog.String("error", sendErr.Error()))
+			slog.Error("digest: send", slog.String("group_id", redact.JID(g.ID)), slog.String("error", sendErr.Error()))
 			continue
 		}
 		if err := d.Tasks.SetMeta(g.ID, "last_digest_date", today); err != nil {
-			slog.Error("digest: mark sent", slog.String("group_id", g.ID), slog.String("error", err.Error()))
+			slog.Error("digest: mark sent", slog.String("group_id", redact.JID(g.ID)), slog.String("error", err.Error()))
 		}
-		slog.Info("digest sent", slog.String("group_id", g.ID), slog.String("date", today))
+		slog.Info("digest sent", slog.String("group_id", redact.JID(g.ID)), slog.String("date", today))
 	}
 }
 
@@ -206,12 +207,12 @@ func runNagOnce(ctx context.Context, d NagDeps, nagHour int) {
 		}
 		counts, err := d.Tasks.CountOverdueByAssignee(g.ID, today)
 		if err != nil {
-			slog.Error("nag: count overdue", slog.String("group_id", g.ID), slog.String("error", err.Error()))
+			slog.Error("nag: count overdue", slog.String("group_id", redact.JID(g.ID)), slog.String("error", err.Error()))
 			continue
 		}
 		members, err := d.Members.List(ctx, g.ID)
 		if err != nil {
-			slog.Error("nag: list members", slog.String("group_id", g.ID), slog.String("error", err.Error()))
+			slog.Error("nag: list members", slog.String("group_id", redact.JID(g.ID)), slog.String("error", err.Error()))
 			continue
 		}
 		nameToPhone := make(map[string]string, len(members))
@@ -228,7 +229,7 @@ func runNagOnce(ctx context.Context, d NagDeps, nagHour int) {
 			phone, ok := nameToPhone[assignee]
 			if !ok || phone == "" {
 				slog.Info("nag: no phone for assignee, skipping",
-					slog.String("group_id", g.ID), slog.String("assignee", assignee))
+					slog.String("group_id", redact.JID(g.ID)), slog.String("assignee", redact.Name(assignee)))
 				continue
 			}
 			msg := fmt.Sprintf("You have %d overdue tasks. That's not a flex. Open the group and sort it out before I start nagging in public.", count)
@@ -237,20 +238,20 @@ func runNagOnce(ctx context.Context, d NagDeps, nagHour int) {
 			}
 			if err := d.DM.SendDM(phone, msg); err != nil {
 				slog.Error("nag: send DM",
-					slog.String("group_id", g.ID),
-					slog.String("assignee", assignee),
+					slog.String("group_id", redact.JID(g.ID)),
+					slog.String("assignee", redact.Name(assignee)),
 					slog.String("error", err.Error()))
 				continue
 			}
 			slog.Info("nag DM sent",
-				slog.String("group_id", g.ID),
-				slog.String("assignee", assignee),
+				slog.String("group_id", redact.JID(g.ID)),
+				slog.String("assignee", redact.Name(assignee)),
 				slog.Int("overdue_count", count))
 			nagged++
 		}
 		if err := d.Tasks.SetMeta(g.ID, "last_nag_date", today); err != nil {
-			slog.Error("nag: mark sent", slog.String("group_id", g.ID), slog.String("error", err.Error()))
+			slog.Error("nag: mark sent", slog.String("group_id", redact.JID(g.ID)), slog.String("error", err.Error()))
 		}
-		slog.Info("nag pass complete", slog.String("group_id", g.ID), slog.Int("nagged", nagged))
+		slog.Info("nag pass complete", slog.String("group_id", redact.JID(g.ID)), slog.Int("nagged", nagged))
 	}
 }

@@ -20,6 +20,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/lizozom/whatsapp-nagger/internal/db"
+	"github.com/lizozom/whatsapp-nagger/internal/redact"
 )
 
 // groupInfoFn returns the international-format-no-`+` phone numbers of every
@@ -189,7 +190,7 @@ func (wa *WhatsApp) handleEvent(evt interface{}) {
 			if sender == "" {
 				sender = v.Info.Sender.User
 			}
-			fmt.Fprintf(os.Stderr, "[DISCOVERY] Group JID: %s | Sender: %s | Text: %s\n", chat.String(), sender, text)
+			fmt.Fprintf(os.Stderr, "[DISCOVERY] Group JID: %s | Sender: %s | Text: %d chars\n", redact.JID(chat.String()), redact.Name(sender), len(text))
 			return
 		}
 
@@ -224,7 +225,7 @@ func (wa *WhatsApp) handleEvent(evt interface{}) {
 			return
 		}
 
-		fmt.Fprintf(os.Stderr, "[MSG] %s: %s\n", sender, text)
+		fmt.Fprintf(os.Stderr, "[MSG] %s in %s: %d chars\n", redact.Name(sender), redact.JID(chat.String()), len(text))
 		wa.incoming <- Message{GroupID: chat.String(), Sender: sender, Text: text}
 
 	case *events.GroupInfo:
@@ -237,7 +238,7 @@ func (wa *WhatsApp) handleEvent(evt interface{}) {
 		}
 		if isBotLeaving(v.Leave, *wa.client.Store.ID) {
 			slog.Info("bot removed from group",
-				slog.String("group_id", v.JID.String()))
+				slog.String("group_id", redact.JID(v.JID.String())))
 		}
 	}
 }
@@ -299,15 +300,24 @@ func (wa *WhatsApp) gateInbound(ctx context.Context, chat types.JID) bool {
 	if wa.groups != nil {
 		row, err := wa.groups.Get(ctx, jid)
 		if err != nil {
-			slog.Error("groups.Get failed", slog.String("group_id", jid), slog.String("error", err.Error()))
+			slog.Error("groups.Get failed", slog.String("group_id", redact.JID(jid)), slog.String("error", err.Error()))
 			return false
 		}
 		if row == nil {
 			if err := wa.groups.AutoCreate(ctx, jid, name, seed); err != nil {
-				slog.Error("groups.AutoCreate failed", slog.String("group_id", jid), slog.String("error", err.Error()))
+				slog.Error("groups.AutoCreate failed", slog.String("group_id", redact.JID(jid)), slog.String("error", err.Error()))
 				return false
 			}
-			slog.Info("auto-created group", slog.String("group_id", jid), slog.String("name", name))
+			slog.Info("auto-created group", slog.String("group_id", redact.JID(jid)), slog.String("name", redact.Name(name)))
+			// Privacy disclosure on first contact (bilingual, before language
+			// is locked in onboarding). Best-effort — if it fails to send, the
+			// group still proceeds; we log and move on rather than refusing
+			// to handle their message.
+			if err := wa.Write(jid, disclosureMessage); err != nil {
+				slog.Error("disclosure send failed", slog.String("group_id", redact.JID(jid)), slog.String("error", err.Error()))
+			} else {
+				slog.Info("disclosure sent", slog.String("group_id", redact.JID(jid)))
+			}
 		}
 	}
 
@@ -331,6 +341,29 @@ func (wa *WhatsApp) filterSelf(phones []string) []string {
 	}
 	return out
 }
+
+// disclosureMessage is the bilingual privacy disclosure posted once to each
+// group on first contact (right after the groups row is auto-created). It's
+// sent before onboarding runs, so the language hasn't been locked yet —
+// both English and Hebrew are included in a single message and readers can
+// ignore whichever half they don't read.
+const disclosureMessage = `Hi! I'm Nudnik — a task-management bot for this group. Quick FYI before we start:
+
+• I read this group's messages to track tasks and send reminders.
+• Messages are processed by Google's Gemini API (Google's terms apply).
+• Only names, phone numbers, and tasks are stored — on an encrypted server.
+• Raw messages aren't saved anywhere.
+• To remove me, just kick me out of the group. No hard feelings.
+
+—
+
+שלום! אני נודניק — בוט לניהול משימות לקבוצה הזאת. כמה מילים לפני שמתחילים:
+
+• אני קורא את ההודעות בקבוצה כדי לנהל משימות ולשלוח תזכורות.
+• ההודעות מעובדות אצל Gemini של Google (התנאים של Google חלים).
+• רק שמות, מספרי טלפון ומשימות נשמרים בשרת מוצפן.
+• תוכן ההודעות עצמן לא נשמר בשום מקום.
+• רוצים שאצא? פשוט תזרקו אותי מהקבוצה. אין טינה.`
 
 // dmRedirectNewSender is the bilingual reply sent when someone DMs the bot
 // without being a member of any group — the bot's working surface is a
@@ -360,7 +393,7 @@ func (wa *WhatsApp) handleDM(ctx context.Context, chat types.JID, ms types.Messa
 		var err error
 		known, err = wa.members.HasAnyMember(ctx, phone)
 		if err != nil {
-			slog.Error("dm: members lookup failed", slog.String("sender", phone), slog.String("error", err.Error()))
+			slog.Error("dm: members lookup failed", slog.String("sender", redact.Phone(phone)), slog.String("error", err.Error()))
 			return
 		}
 		if known {
@@ -368,10 +401,10 @@ func (wa *WhatsApp) handleDM(ctx context.Context, chat types.JID, ms types.Messa
 		}
 	}
 	if err := wa.Write(chat.String(), msg); err != nil {
-		slog.Error("dm: send redirect failed", slog.String("chat", chat.String()), slog.String("error", err.Error()))
+		slog.Error("dm: send redirect failed", slog.String("chat", redact.JID(chat.String())), slog.String("error", err.Error()))
 		return
 	}
-	slog.Info("dm: sent redirect", slog.String("sender", phone), slog.Bool("known", known))
+	slog.Info("dm: sent redirect", slog.String("sender", redact.Phone(phone)), slog.Bool("known", known))
 }
 
 // senderPhoneNumber returns the sender's phone-number `User` (e.g.
@@ -391,7 +424,7 @@ func (wa *WhatsApp) senderPhoneNumber(ctx context.Context, ms types.MessageSourc
 	if wa.client != nil && wa.client.Store != nil && wa.client.Store.LIDs != nil {
 		pn, err := wa.client.Store.LIDs.GetPNForLID(ctx, ms.Sender)
 		if err != nil {
-			slog.Info("dm: LID→PN lookup failed", slog.String("lid", ms.Sender.String()), slog.String("error", err.Error()))
+			slog.Info("dm: LID→PN lookup failed", slog.String("lid", redact.JID(ms.Sender.String())), slog.String("error", err.Error()))
 			return ""
 		}
 		if !pn.IsEmpty() && pn.Server == types.DefaultUserServer {
