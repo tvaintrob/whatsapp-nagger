@@ -526,6 +526,7 @@ func (a *Agent) ExecuteTool(groupID, name string, inputJSON []byte) (string, err
 		if err != nil {
 			return "", err
 		}
+		task.Content = WrapTaskContent(task.Content)
 		b, _ := json.Marshal(task)
 		return string(b), nil
 
@@ -540,6 +541,9 @@ func (a *Agent) ExecuteTool(groupID, name string, inputJSON []byte) (string, err
 		tasks, err := a.store.ListTasks(groupID, input.Assignee, input.Status)
 		if err != nil {
 			return "", err
+		}
+		for i := range tasks {
+			tasks[i].Content = WrapTaskContent(tasks[i].Content)
 		}
 		b, _ := json.Marshal(tasks)
 		return string(b), nil
@@ -587,6 +591,7 @@ func (a *Agent) ExecuteTool(groupID, name string, inputJSON []byte) (string, err
 		if err != nil {
 			return "", err
 		}
+		task.Content = WrapTaskContent(task.Content)
 		b, _ := json.Marshal(task)
 		return string(b), nil
 
