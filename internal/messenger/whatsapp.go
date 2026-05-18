@@ -209,10 +209,12 @@ func (wa *WhatsApp) handleEvent(evt interface{}) {
 		}
 
 		// 1:1 DMs aren't a supported surface — the bot works in groups.
-		// Redirect new senders ("invite me to a group") and silently
-		// ignore DMs from people already in a group (likely nag-DM replies).
+		// Redirect with a bilingual nudge. Sender may be a LID (privacy-
+		// preserving identifier) so we hand the full MessageSource to the
+		// handler and let it resolve to a phone number for the membership
+		// lookup.
 		if !isGroup {
-			wa.handleDM(context.Background(), chat, v.Info.Sender.User)
+			wa.handleDM(context.Background(), chat, v.Info.MessageSource)
 			return
 		}
 
@@ -320,16 +322,24 @@ const dmRedirectNewSender = "Hey, please open a group and invite me there. I wor
 const dmRedirectKnownSender = "Hey, let's keep this in our group — more fun there.\nהיי, בוא נמשיך בקבוצה שלנו! כיף לי שם."
 
 // handleDM responds to a 1:1 message. The exact text depends on whether the
-// sender is already a known group member (just nudge them back to the group)
+// sender is already a known group member (gentle nudge back to the group)
 // or someone the bot has never seen (full bilingual invite message).
-func (wa *WhatsApp) handleDM(ctx context.Context, chat types.JID, senderPhone string) {
+//
+// Modern WhatsApp can identify the sender as a LID (Linked-Device ID — a
+// privacy-preserving alias that doesn't look like a phone number) instead
+// of the real phone JID. We resolve to a phone number via SenderAlt when
+// available, falling back to whatsmeow's LIDStore. Members are stored by
+// phone in our DB, so the resolution is required for the lookup to hit.
+func (wa *WhatsApp) handleDM(ctx context.Context, chat types.JID, ms types.MessageSource) {
+	phone := wa.senderPhoneNumber(ctx, ms)
+
 	msg := dmRedirectNewSender
 	known := false
-	if wa.members != nil {
+	if wa.members != nil && phone != "" {
 		var err error
-		known, err = wa.members.HasAnyMember(ctx, senderPhone)
+		known, err = wa.members.HasAnyMember(ctx, phone)
 		if err != nil {
-			slog.Error("dm: members lookup failed", slog.String("sender", senderPhone), slog.String("error", err.Error()))
+			slog.Error("dm: members lookup failed", slog.String("sender", phone), slog.String("error", err.Error()))
 			return
 		}
 		if known {
@@ -340,7 +350,34 @@ func (wa *WhatsApp) handleDM(ctx context.Context, chat types.JID, senderPhone st
 		slog.Error("dm: send redirect failed", slog.String("chat", chat.String()), slog.String("error", err.Error()))
 		return
 	}
-	slog.Info("dm: sent redirect", slog.String("sender", senderPhone), slog.Bool("known", known))
+	slog.Info("dm: sent redirect", slog.String("sender", phone), slog.Bool("known", known))
+}
+
+// senderPhoneNumber returns the sender's phone-number `User` (e.g.
+// "972546260906"), resolving from LID via SenderAlt or whatsmeow's LIDStore
+// when the underlying Sender JID is in LID form. Returns "" if no phone
+// could be resolved (in which case the caller falls back to the
+// "unknown sender" copy).
+func (wa *WhatsApp) senderPhoneNumber(ctx context.Context, ms types.MessageSource) string {
+	if ms.Sender.Server == types.DefaultUserServer {
+		return ms.Sender.User
+	}
+	// LID or hosted-LID sender — try the alternative address first.
+	if !ms.SenderAlt.IsEmpty() && ms.SenderAlt.Server == types.DefaultUserServer {
+		return ms.SenderAlt.User
+	}
+	// Last resort: ask whatsmeow's LIDStore.
+	if wa.client != nil && wa.client.Store != nil && wa.client.Store.LIDs != nil {
+		pn, err := wa.client.Store.LIDs.GetPNForLID(ctx, ms.Sender)
+		if err != nil {
+			slog.Info("dm: LID→PN lookup failed", slog.String("lid", ms.Sender.String()), slog.String("error", err.Error()))
+			return ""
+		}
+		if !pn.IsEmpty() && pn.Server == types.DefaultUserServer {
+			return pn.User
+		}
+	}
+	return ""
 }
 
 // fetchGroupInfo resolves the participants' international-format phones plus
