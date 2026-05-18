@@ -86,6 +86,30 @@ func mustParseJID(t *testing.T, s string) types.JID {
 	return j
 }
 
+func TestGateInbound_EmptyAllowlistAllowsAnyone(t *testing.T) {
+	// When ALLOWED_PHONES is empty the allowlist permits every group —
+	// anyone can talk to the bot. AutoCreate runs with the full participant
+	// list as the seed member set.
+	allowlist := ParseAllowlist("")
+	chat := mustParseJID(t, "120363aaaaaa@g.us")
+	wa, _ := newTestWA(t, "", allowlist,
+		stubGroupInfo([]string{"999999999999", "888888888888"}, "Strangers"))
+
+	if !wa.gateInbound(context.Background(), chat) {
+		t.Fatal("empty allowlist should accept any group")
+	}
+	row, err := wa.groups.Get(context.Background(), chat.String())
+	if err != nil {
+		t.Fatalf("Get: %v", err)
+	}
+	if row == nil {
+		t.Fatal("expected groups row to be auto-created when allowlist is empty")
+	}
+	if row.Name != "Strangers" {
+		t.Errorf("Name: got %q, want Strangers", row.Name)
+	}
+}
+
 func TestGateInbound_NonAllowlistedDropped(t *testing.T) {
 	allowlist := ParseAllowlist("100000000001")
 	chat := mustParseJID(t, "120363111111@g.us")

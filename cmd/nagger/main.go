@@ -108,7 +108,7 @@ func main() {
 			dbPath = "whatsapp_session.db"
 		}
 		allowlist := messenger.ParseAllowlist(os.Getenv("ALLOWED_PHONES"))
-		wa, waErr := messenger.NewWhatsApp(dbPath, groupJID, allowlist, groupStore)
+		wa, waErr := messenger.NewWhatsApp(dbPath, groupJID, allowlist, groupStore, memberStore)
 		if waErr != nil {
 			fmt.Fprintf(os.Stderr, "Failed to init WhatsApp: %v\n", waErr)
 			os.Exit(1)

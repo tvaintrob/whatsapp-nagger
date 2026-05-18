@@ -284,6 +284,25 @@ func (s *MemberStore) Close() error {
 	return s.db.Close()
 }
 
+// HasAnyMember reports whether the given whatsapp_id is a member of ANY
+// group. Used by the WhatsApp messenger to decide whether a 1:1 DM should
+// be redirected ("invite me to a group") or silently dropped (likely a
+// reply to a nag DM from someone the bot already knows).
+func (s *MemberStore) HasAnyMember(ctx context.Context, whatsappID string) (bool, error) {
+	var n int
+	err := s.db.QueryRowContext(ctx,
+		`SELECT 1 FROM members WHERE whatsapp_id = ? LIMIT 1`,
+		whatsappID,
+	).Scan(&n)
+	if err == sql.ErrNoRows {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("has member %s: %w", whatsappID, err)
+	}
+	return true, nil
+}
+
 // List returns members of a group ordered by created_at ascending.
 func (s *MemberStore) List(ctx context.Context, groupID string) ([]Member, error) {
 	rows, err := s.db.QueryContext(ctx, `

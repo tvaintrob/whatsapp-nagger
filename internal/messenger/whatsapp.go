@@ -33,14 +33,15 @@ type WhatsApp struct {
 	tenantZeroJID types.JID // discovery / pairing target only; runtime gating no longer special-cases this JID
 	allowlist     *Allowlist
 	groups        *db.GroupStore
-	groupInfo     groupInfoFn // test seam — defaults to wa.fetchGroupInfo
+	members       *db.MemberStore // used by the DM handler to choose redirect copy
+	groupInfo     groupInfoFn     // test seam — defaults to wa.fetchGroupInfo
 	incoming      chan Message
 	discovery     bool
 	paired        bool
 	pairCode      string // 8-digit pairing code for web display
 }
 
-func NewWhatsApp(dbPath string, tenantZeroJID string, allowlist *Allowlist, groups *db.GroupStore) (*WhatsApp, error) {
+func NewWhatsApp(dbPath string, tenantZeroJID string, allowlist *Allowlist, groups *db.GroupStore, members *db.MemberStore) (*WhatsApp, error) {
 	var gJID types.JID
 	discovery := tenantZeroJID == ""
 	if !discovery {
@@ -84,6 +85,7 @@ func NewWhatsApp(dbPath string, tenantZeroJID string, allowlist *Allowlist, grou
 		tenantZeroJID: gJID,
 		allowlist:     allowlist,
 		groups:        groups,
+		members:       members,
 		incoming:      make(chan Message, 64),
 		discovery:     discovery,
 		paired:        client.Store.ID != nil,
@@ -206,9 +208,16 @@ func (wa *WhatsApp) handleEvent(evt interface{}) {
 			sender = v.Info.Sender.User
 		}
 
-		// Allowlist + auto-create gating (Story 2.1). Returns true only for
-		// tenant-zero groups; non-tenant-zero allowlisted messages are silently
-		// consumed pending Story 2.2's dispatcher.
+		// 1:1 DMs aren't a supported surface — the bot works in groups.
+		// Redirect new senders ("invite me to a group") and silently
+		// ignore DMs from people already in a group (likely nag-DM replies).
+		if !isGroup {
+			wa.handleDM(context.Background(), chat, v.Info.Sender.User)
+			return
+		}
+
+		// Group auto-create (Story 2.1): record any group that messages us
+		// so the dispatcher can route subsequent turns by onboarding_state.
 		if !wa.gateInbound(context.Background(), chat) {
 			return
 		}
@@ -245,20 +254,22 @@ func isBotLeaving(leavers []types.JID, botJID types.JID) bool {
 }
 
 // gateInbound applies allowlist gating + group auto-create, then delivers
-// every allowlisted message to the main loop. The dispatcher (Story 2.2)
-// downstream routes by groups.onboarding_state. Returns false only for
-// groups with no allowlisted participants — those are dropped silently
-// with no DB writes, no agent invocation, no presence change.
+// every accepted message to the main loop. The dispatcher (Story 2.2)
+// downstream routes by groups.onboarding_state.
 //
-// Every allowlisted group is treated identically: if a groups row exists,
-// reuse it; otherwise auto-create. The legacy "tenant-zero" group has no
-// runtime special-case — its row exists because the migration backfill
-// created it, just like a friend group's row exists because AutoCreate did.
+// Allowlist semantics: when ALLOWED_PHONES is empty the allowlist permits
+// every participant — anyone can talk to the bot. When ALLOWED_PHONES
+// contains at least one entry, only groups with an allowlisted participant
+// are accepted; the rest are dropped silently with no DB writes.
+//
+// Every accepted group is treated identically: if a groups row exists,
+// reuse it; otherwise auto-create with the seed member set. The legacy
+// "tenant-zero" group has no runtime special-case — its row exists because
+// the migration backfill created it.
 func (wa *WhatsApp) gateInbound(ctx context.Context, chat types.JID) bool {
 	phones, name, err := wa.groupInfo(ctx, chat)
 	if err != nil {
-		// Fail closed — without a participant list we can't prove the group
-		// has an allowlisted member, so we treat it as non-allowlisted.
+		// Fail closed — without a participant list we can't seed members.
 		slog.Info("dropped inbound (group info lookup failed)",
 			slog.String("group_id", "<dropped>"),
 			slog.String("error", err.Error()),
@@ -266,12 +277,16 @@ func (wa *WhatsApp) gateInbound(ctx context.Context, chat types.JID) bool {
 		return false
 	}
 
-	allowed := wa.allowlist.FilterAllowed(phones)
-	if len(allowed) == 0 {
-		slog.Info("dropped inbound (no allowlisted participants)",
-			slog.String("group_id", "<dropped>"),
-		)
-		return false
+	// Open mode (no allowlist configured) — seed with every participant.
+	seed := phones
+	if wa.allowlist != nil && wa.allowlist.Size() > 0 {
+		seed = wa.allowlist.FilterAllowed(phones)
+		if len(seed) == 0 {
+			slog.Info("dropped inbound (no allowlisted participants)",
+				slog.String("group_id", "<dropped>"),
+			)
+			return false
+		}
 	}
 
 	jid := chat.String()
@@ -283,7 +298,7 @@ func (wa *WhatsApp) gateInbound(ctx context.Context, chat types.JID) bool {
 			return false
 		}
 		if row == nil {
-			if err := wa.groups.AutoCreate(ctx, jid, name, allowed); err != nil {
+			if err := wa.groups.AutoCreate(ctx, jid, name, seed); err != nil {
 				slog.Error("groups.AutoCreate failed", slog.String("group_id", jid), slog.String("error", err.Error()))
 				return false
 			}
@@ -292,6 +307,40 @@ func (wa *WhatsApp) gateInbound(ctx context.Context, chat types.JID) bool {
 	}
 
 	return true
+}
+
+// dmRedirectNewSender is the bilingual reply sent when someone DMs the bot
+// without being a member of any group — the bot's working surface is a
+// group chat, not a 1:1.
+const dmRedirectNewSender = "Hey, please open a group and invite me there. I work best in a team!\nהיי! אני מעדיף לעבוד בקבוצה. תזמינו אותי לקבוצה ונמשיך שם!"
+
+// dmRedirectKnownSender is the gentler nudge for senders who already belong
+// to at least one group — they have a working surface, they just chose the
+// wrong one.
+const dmRedirectKnownSender = "Hey, let's keep this in our group — more fun there.\nהיי, בוא נמשיך בקבוצה שלנו! כיף לי שם."
+
+// handleDM responds to a 1:1 message. The exact text depends on whether the
+// sender is already a known group member (just nudge them back to the group)
+// or someone the bot has never seen (full bilingual invite message).
+func (wa *WhatsApp) handleDM(ctx context.Context, chat types.JID, senderPhone string) {
+	msg := dmRedirectNewSender
+	known := false
+	if wa.members != nil {
+		var err error
+		known, err = wa.members.HasAnyMember(ctx, senderPhone)
+		if err != nil {
+			slog.Error("dm: members lookup failed", slog.String("sender", senderPhone), slog.String("error", err.Error()))
+			return
+		}
+		if known {
+			msg = dmRedirectKnownSender
+		}
+	}
+	if err := wa.Write(chat.String(), msg); err != nil {
+		slog.Error("dm: send redirect failed", slog.String("chat", chat.String()), slog.String("error", err.Error()))
+		return
+	}
+	slog.Info("dm: sent redirect", slog.String("sender", senderPhone), slog.Bool("known", known))
 }
 
 // fetchGroupInfo resolves the participants' international-format phones plus
