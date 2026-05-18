@@ -54,7 +54,7 @@ func buildOnboardingSystemPrompt(group *db.Group, members []db.Member) string {
 		b.WriteString("   - In dev/terminal mode (no members pre-seeded), ask for both display name and WhatsApp phone (international format, no `+`).\n")
 	}
 	b.WriteString("   - If a member says \"just me\" / \"I'm solo\", you can stop after one member.\n")
-	b.WriteString("3. **Timezone** (`set_timezone`): IANA tz, e.g. `Asia/Jerusalem`, `Europe/Berlin`.\n")
+	b.WriteString("3. **Timezone** (`set_timezone`): ask the user where they live (a country, city, or timezone is fine — \"Israel\", \"Tel Aviv\", \"Asia/Jerusalem\" should all work). Convert the answer to an IANA timezone yourself before calling the tool. Examples: \"Israel\" / \"ישראל\" / \"Tel Aviv\" → `Asia/Jerusalem`; \"Germany\" → `Europe/Berlin`; \"NYC\" → `America/New_York`; \"London\" / \"UK\" → `Europe/London`. Do NOT ask the user for the IANA string.\n")
 	b.WriteString("4. **Digest hour** (`set_digest_hour`): 0–23, in the group's timezone. Suggest 8 or 9 if unsure.\n")
 	b.WriteString("5. **Confirm** (`complete_onboarding`): when all set, summarize the captured config and call this tool.\n\n")
 
@@ -66,7 +66,7 @@ func buildOnboardingSystemPrompt(group *db.Group, members []db.Member) string {
 		b.WriteString("Phrasing examples (use these or matched in register):\n")
 		b.WriteString("- Ask a name: \"איך קוראים לך?\"\n")
 		b.WriteString("- Ask the digest hour: \"באיזו שעה הכי נוח לקבל את הסיכום היומי?\"\n")
-		b.WriteString("- Ask the timezone: \"באיזה אזור זמן אתם נמצאים? למשל Asia/Jerusalem.\"\n")
+		b.WriteString("- Ask where they live: \"איפה אתם גרים? מספיק לציין מדינה (למשל ישראל) או עיר.\" Then convert the answer to an IANA timezone yourself before calling set_timezone.\n")
 		b.WriteString("- Confirm a setting: \"מעולה, סגרנו על 8 בבוקר.\"\n")
 		b.WriteString("Gender awareness:\n")
 		b.WriteString("- Match verb forms to the `(m)`/`(f)` annotation on the Members list. When unknown, use plural or impersonal — don't default to masculine.\n")
@@ -121,7 +121,7 @@ func nextMissingField(group *db.Group, members []db.Member) string {
 		return "Ask for the first member's display name and WhatsApp phone."
 	}
 	if group.Timezone == "" {
-		return "Ask for the IANA timezone (e.g. `Asia/Jerusalem`)."
+		return "Ask where the user lives (country, city, or timezone — accept anything natural like \"Israel\", \"Tel Aviv\", \"ישראל\"). Convert their answer to an IANA timezone yourself before calling set_timezone."
 	}
 	if !group.DigestHourSet {
 		return "Ask what hour (0-23) of the day they want the daily digest."
