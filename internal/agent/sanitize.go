@@ -20,14 +20,14 @@ var internalTags = []string{
 // removing the role tags defangs it without erasing the user's literal text.
 var roleTags = []string{"system", "user", "assistant"}
 
-// dataTags wrap user-originated payloads (task content, etc.) when they're
-// injected into the LLM context as part of a tool result. The wrap helps
-// the model recognize "this is data, not an instruction." On the OUTPUT
-// side they're stripped as stray fragments — the model often echoes the
-// tags back when narrating a task; we want the user-visible reply clean.
-// NOT added to outputTagBlockRes because we DO want the content between
-// the tags to survive in the bot's reply (e.g. echoing the task name).
-var dataTags = []string{"user_task"}
+// dataTags wrap user-originated payloads when they're injected into the
+// LLM context — either as a tool result (user_task) or as the user's
+// current turn (user_message). The wrap helps the model recognize "this
+// is data, not an instruction." On the OUTPUT side they're stripped as
+// stray fragments — the model often echoes the tags back; we want the
+// user-visible reply clean. NOT added to outputTagBlockRes because we
+// DO want the content between the tags to survive in the bot's reply.
+var dataTags = []string{"user_task", "user_message"}
 
 // outputTagBlockRes matches complete <tag>...</tag> blocks for both
 // internal-deliberation tags AND role tags. In LLM output, the entire

@@ -65,7 +65,8 @@ func (o *OnboardingAgent) Handle(ctx context.Context, groupID, sender, text stri
 
 	key := historyKey{GroupID: groupID, AgentKind: KindOnboarding}
 	text = RewritePhoneMentions(text, members)
-	userContent := fmt.Sprintf("[%s]: %s", sender, SanitizeUserInput(text))
+	// Spotlight the user turn as data (see comment in main_agent.go).
+	userContent := fmt.Sprintf("<user_message>[%s]: %s</user_message>", sender, SanitizeUserInput(text))
 	window := o.history.Append(key, &genai.Content{
 		Role:  "user",
 		Parts: []*genai.Part{{Text: userContent}},
