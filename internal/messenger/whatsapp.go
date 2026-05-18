@@ -363,7 +363,7 @@ const disclosureMessage = `Hi! I'm Nudnik — a task-management bot for this gro
 • ההודעות מעובדות אצל Gemini של Google (התנאים של Google חלים).
 • רק שמות, מספרי טלפון ומשימות נשמרים בשרת מוצפן.
 • תוכן ההודעות עצמן לא נשמר בשום מקום.
-• רוצים שאצא? פשוט תזרקו אותי מהקבוצה. אין טינה.`
+• רוצים שאצא? פשוט תזרקו אותי מהקבוצה. הכל טוב.`
 
 // dmRedirectNewSender is the bilingual reply sent when someone DMs the bot
 // without being a member of any group — the bot's working surface is a
