@@ -88,10 +88,12 @@ func (o *OnboardingAgent) Handle(ctx context.Context, groupID, sender, text stri
 		}
 		result, err := o.client.Models.GenerateContent(ctx, "gemini-2.5-flash", window, cfg)
 		if err != nil {
-			return fmt.Errorf("onboarding: gemini api: %w", err)
+			recordGeminiFailure(ctx, "gemini-2.5-flash", err)
+			return o.messenger.Write(groupID, friendlyLLMError(group.Language))
 		}
 		if len(result.Candidates) == 0 || result.Candidates[0].Content == nil {
-			return fmt.Errorf("onboarding: gemini api: empty candidates")
+			recordGeminiFailure(ctx, "gemini-2.5-flash", fmt.Errorf("empty candidates"))
+			return o.messenger.Write(groupID, friendlyLLMError(group.Language))
 		}
 		modelContent := result.Candidates[0].Content
 		window = o.history.Append(key, modelContent)
