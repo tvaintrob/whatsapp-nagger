@@ -112,7 +112,7 @@ func TestDispatcher_RoutesInProgressToOnboarding(t *testing.T) {
 	// Onboarding will append to its own history BEFORE the Anthropic call,
 	// then likely fail without an API key in CI. Either way the routing
 	// signal is unambiguous: onboarding history touched, main history empty.
-	_ = d.Handle(ctx, jid, "Alice", "hello")
+	_ = d.Handle(ctx, jid, "Alice", "hello", 0)
 
 	if h := history.Get(historyKey{GroupID: jid, AgentKind: KindOnboarding}); len(h) == 0 {
 		t.Error("onboarding history should contain the inbound message")
@@ -133,7 +133,7 @@ func TestDispatcher_RoutesCompleteToMain(t *testing.T) {
 	// Handle may fail at the Anthropic API call (no key in CI) — we don't
 	// assert on the error. The routing signal is that the main agent's
 	// history got the user message appended (which happens BEFORE the API call).
-	_ = d.Handle(ctx, jid, "Alice", "task: fix the sink")
+	_ = d.Handle(ctx, jid, "Alice", "task: fix the sink", 0)
 
 	mainHist := history.Get(historyKey{GroupID: jid, AgentKind: KindMain})
 	if len(mainHist) == 0 {
@@ -149,7 +149,7 @@ func TestDispatcher_NoGroupRowFallsThroughToMain(t *testing.T) {
 	ctx := context.Background()
 	jid := "120363AAAA03@g.us" // intentionally never created in the DB
 
-	_ = d.Handle(ctx, jid, "Alice", "hello")
+	_ = d.Handle(ctx, jid, "Alice", "hello", 0)
 
 	if h := history.Get(historyKey{GroupID: jid, AgentKind: KindMain}); len(h) == 0 {
 		t.Error("missing group row should default to main agent (history should be touched)")
@@ -167,8 +167,8 @@ func TestDispatcher_HistoryIsolatedAcrossGroups(t *testing.T) {
 		}
 	}
 
-	_ = d.Handle(ctx, jidA, "Alice", "first message in A")
-	_ = d.Handle(ctx, jidB, "Bob", "first message in B")
+	_ = d.Handle(ctx, jidA, "Alice", "first message in A", 0)
+	_ = d.Handle(ctx, jidB, "Bob", "first message in B", 0)
 
 	a := history.Get(historyKey{GroupID: jidA, AgentKind: KindMain})
 	b := history.Get(historyKey{GroupID: jidB, AgentKind: KindMain})

@@ -56,12 +56,13 @@ func newTurnID() string {
 // cache to bound DB load under bursty per-group activity. The group
 // row read isn't cached separately because the dispatcher needs the
 // row for its routing decision anyway — same query either way.
-func (d *Dispatcher) buildTurnContext(ctx context.Context, groupID, sender, agentKind string, group *db.Group) analytics.TurnContext {
+func (d *Dispatcher) buildTurnContext(ctx context.Context, groupID, sender, agentKind string, group *db.Group, lockWaitMs int64) analytics.TurnContext {
 	tc := analytics.TurnContext{
 		TurnID:      newTurnID(),
 		AgentKind:   agentKind,
 		GroupIDHash: redact.JID(groupID),
 		ActorIDHash: redact.Phone(sender),
+		LockWaitMs:  lockWaitMs,
 	}
 	if group != nil {
 		tc.GroupLang = group.Language
@@ -76,8 +77,10 @@ func (d *Dispatcher) buildTurnContext(ctx context.Context, groupID, sender, agen
 // Handle processes one inbound message. Loads the group row, routes to the
 // appropriate agent, and updates last_active_at. The agents themselves own
 // the response delivery — onboarding is silent today (stub) and the main
-// agent's response is sent here after HandleMessage returns.
-func (d *Dispatcher) Handle(ctx context.Context, groupID, sender, text string) error {
+// agent's response is sent here after HandleMessage returns. lockWaitMs is
+// the time the caller spent waiting on the per-group mutex before invoking
+// Handle; it rides on every analytics event in the turn via TurnContext.
+func (d *Dispatcher) Handle(ctx context.Context, groupID, sender, text string, lockWaitMs int64) error {
 	group, err := d.groups.Get(ctx, groupID)
 	if err != nil {
 		return fmt.Errorf("dispatcher: load group %s: %w", groupID, err)
@@ -89,7 +92,7 @@ func (d *Dispatcher) Handle(ctx context.Context, groupID, sender, text string) e
 	if group != nil && group.OnboardingState != "complete" {
 		agentKind = "onboarding"
 	}
-	tc := d.buildTurnContext(ctx, groupID, sender, agentKind, group)
+	tc := d.buildTurnContext(ctx, groupID, sender, agentKind, group, lockWaitMs)
 	ctx = analytics.WithTurnContext(ctx, tc)
 
 	// Top-of-funnel event — fires for every inbound user turn. Downstream

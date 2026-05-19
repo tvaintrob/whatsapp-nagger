@@ -250,11 +250,9 @@ func main() {
 			defer mu.Unlock()
 
 			ctx := context.Background()
-			// Lock-wait fires for every turn — including 0 — so the ES side
-			// can see the full distribution, not just contended waits.
-			analytics.GroupLockWait(ctx, lockWaitMs)
-
-			if err := dispatcher.Handle(ctx, msg.GroupID, msg.Sender, msg.Text); err != nil {
+			// lockWaitMs rides on every analytics event for this turn via
+			// TurnContext.LockWaitMs — see internal/analytics/turn_context.go.
+			if err := dispatcher.Handle(ctx, msg.GroupID, msg.Sender, msg.Text, lockWaitMs); err != nil {
 				slog.Error("dispatch handle failed",
 					slog.String("group_id", redact.JID(msg.GroupID)),
 					slog.String("error", err.Error()))

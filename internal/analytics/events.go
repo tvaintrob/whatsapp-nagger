@@ -149,16 +149,6 @@ func DispatcherRouted(ctx context.Context, agentKind, reason string) {
 	)
 }
 
-// GroupLockWait fires when a goroutine had to wait on the per-group
-// mutex before handling its message. A consistent climb here means a
-// single group is hot enough that messages are queuing behind one
-// another — useful capacity signal at >>1000 groups.
-func GroupLockWait(ctx context.Context, waitMs int64) {
-	emit(ctx, "group_lock_wait", "success",
-		otellog.Int64("lock.wait_ms", waitMs),
-	)
-}
-
 // joinCSV produces a stable comma-separated rendering of a string
 // slice. Used only for low-cardinality enum lists like task field names.
 func joinCSV(xs []string) string {

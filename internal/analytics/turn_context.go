@@ -21,6 +21,7 @@ type TurnContext struct {
 	ParticipantCount  int
 	TasksPendingCount int
 	ActorIDHash       string // redact.Phone(sender); empty for scheduler events.
+	LockWaitMs        int64  // ms spent waiting on the per-group mutex before this turn started; 0 for scheduler events.
 }
 
 type ctxKey struct{}

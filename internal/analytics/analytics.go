@@ -118,6 +118,7 @@ func emit(ctx context.Context, eventAction, outcome string, attrs ...otellog.Key
 			otellog.Bool("group.financial", tc.GroupFinancial),
 			otellog.Int("group.participant_count", tc.ParticipantCount),
 			otellog.Int("group.tasks_pending_count", tc.TasksPendingCount),
+			otellog.Int64("turn.lock_wait_ms", tc.LockWaitMs),
 		)
 		if tc.ActorIDHash != "" {
 			rec.AddAttributes(otellog.String("actor.id", tc.ActorIDHash))
