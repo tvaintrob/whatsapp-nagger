@@ -37,7 +37,7 @@ func BuildTools(ctx context.Context, group *db.Group, kind AgentKind) []*genai.T
 func buildMainTools(group *db.Group) []*genai.FunctionDeclaration {
 	tools := []*genai.FunctionDeclaration{
 		toolAddTask, toolListTasks, toolUpdateTask, toolDeleteTask,
-		toolGetGroupSettings, toolUpdateGroupSettings,
+		toolGetGroupSettings, toolUpdateGroupSettings, toolSetLanguage,
 		toolAddMember, toolUpdateMember, toolRemoveMember,
 		toolHandleJailbreakAttempt,
 	}
@@ -179,12 +179,30 @@ var toolGetGroupSettings = &genai.FunctionDeclaration{
 var toolUpdateGroupSettings = &genai.FunctionDeclaration{
 	Name: "update_group_settings",
 	Description: "Update one or more of the group's user-editable settings: name, timezone, digest_hour. " +
-		"At least one field must be provided. Language CANNOT be changed here — it's locked at onboarding.",
+		"At least one field must be provided. For language, use the dedicated set_language tool.",
 	ParametersJsonSchema: schema(map[string]any{
 		"name":        map[string]any{"type": "string", "description": "New display name for the group. Optional."},
 		"timezone":    map[string]any{"type": "string", "description": "New IANA timezone (e.g. 'Asia/Jerusalem'). Optional."},
 		"digest_hour": map[string]any{"type": "integer", "description": "New digest hour 0-23 in the group's timezone. Optional."},
 	}),
+}
+
+// toolSetLanguage lets the user switch the conversation language post-onboarding.
+// Onboarding has its own set_language tool that refuses to overwrite an existing
+// value; this main-agent tool is the relanguage path, intentionally allowing it.
+var toolSetLanguage = &genai.FunctionDeclaration{
+	Name: "set_language",
+	Description: "Switch the group's conversation language. Use when the user asks to talk in Hebrew/English, " +
+		"e.g. 'switch to Hebrew', 'דבר אתי באנגלית', 'change the language'. " +
+		"After the switch, all future replies (including the confirmation) MUST be in the new language. " +
+		"This change is persistent across conversations.",
+	ParametersJsonSchema: schema(map[string]any{
+		"language": map[string]any{
+			"type":        "string",
+			"enum":        []string{"he", "en"},
+			"description": "Target language: 'he' for Hebrew or 'en' for English.",
+		},
+	}, "language"),
 }
 
 var toolAddMember = &genai.FunctionDeclaration{

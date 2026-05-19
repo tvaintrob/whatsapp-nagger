@@ -65,6 +65,53 @@ func TaskUpdated(ctx context.Context, fieldsChanged []string, content, dueDate s
 	)
 }
 
+// TasksListed fires every time the agent calls list_tasks. statusFilter
+// is the raw filter string ("pending"/"done"/""); hasAssigneeFilter
+// captures whether the LLM narrowed by assignee. Result count is bucketed
+// to avoid leaking sensitive head-counts in low-volume groups.
+func TasksListed(ctx context.Context, hasAssigneeFilter bool, statusFilter, resultCountBucket string) {
+	emit(ctx, "tasks_listed", "success",
+		otellog.Bool("tasks.has_assignee_filter", hasAssigneeFilter),
+		otellog.String("tasks.status_filter", statusFilter),
+		otellog.String("tasks.result_count_bucket", resultCountBucket),
+	)
+}
+
+// --- Members ---
+
+// MemberUpdated fires on update_member. Gender is low-cardinality (m/f
+// and rare nulls) so we log it; display_name is high-cardinality PII and
+// stays out of telemetry — we only record whether it changed via the
+// fields_changed list.
+func MemberUpdated(ctx context.Context, fieldsChanged []string, gender string) {
+	emit(ctx, "member_updated", "success",
+		otellog.String("member.fields_changed", joinCSV(fieldsChanged)),
+		otellog.String("member.gender", gender),
+	)
+}
+
+// --- Jailbreak ---
+
+// LanguageChanged fires when the user switches the group's language
+// post-onboarding via set_language. Distinct from
+// onboarding_language_set so the funnel can separate initial setup
+// from explicit relanguage events.
+func LanguageChanged(ctx context.Context, fromLang, toLang string) {
+	emit(ctx, "language_changed", "success",
+		otellog.String("from_lang", fromLang),
+		otellog.String("to_lang", toLang),
+	)
+}
+
+// JailbreakCallout fires when the agent calls handle_jailbreak_attempt.
+// Capped to once per conversation by prompt instruction, so each emission
+// represents one user who pushed past the 2-3 attempt threshold.
+func JailbreakCallout(ctx context.Context, lang string) {
+	emit(ctx, "jailbreak_callout", "success",
+		otellog.String("lang", lang),
+	)
+}
+
 // --- Onboarding funnel ---
 
 func GroupAutoCreated(ctx context.Context, participantCountBucket string) {

@@ -570,6 +570,11 @@ func (a *Agent) ExecuteTool(ctx context.Context, groupID, name string, inputJSON
 		if err != nil {
 			return "", err
 		}
+		analytics.TasksListed(ctx,
+			input.Assignee != "",
+			input.Status,
+			analytics.TaskCountBucket(len(tasks)),
+		)
 		for i := range tasks {
 			tasks[i].Content = WrapTaskContent(tasks[i].Content)
 		}
@@ -843,6 +848,7 @@ func (a *Agent) ExecuteTool(ctx context.Context, groupID, name string, inputJSON
 				lang = g.Language
 			}
 		}
+		analytics.JailbreakCallout(ctx, lang)
 		return jailbreakCalloutMessage(lang), nil
 
 	case "dashboard_link":
@@ -882,10 +888,32 @@ func (a *Agent) ExecuteTool(ctx context.Context, groupID, name string, inputJSON
 		return a.toolGetGroupSettings(groupID)
 	case "update_group_settings":
 		return a.toolUpdateGroupSettings(groupID, inputJSON)
+	case "set_language":
+		return a.toolSetLanguage(ctx, groupID, inputJSON)
 	case "add_member":
 		return a.toolAddMember(groupID, inputJSON)
 	case "update_member":
-		return a.toolUpdateMember(groupID, inputJSON)
+		out, err := a.toolUpdateMember(groupID, inputJSON)
+		if err == nil {
+			// Re-parse input to record which fields the LLM actually set —
+			// the tool itself doesn't return that structured. gender is
+			// low-cardinality so we log it; display_name is high-cardinality
+			// PII and only shows up in the fields_changed list.
+			var in struct {
+				DisplayName string `json:"display_name"`
+				Gender      string `json:"gender"`
+			}
+			_ = json.Unmarshal(inputJSON, &in)
+			var fields []string
+			if strings.TrimSpace(in.DisplayName) != "" {
+				fields = append(fields, "display_name")
+			}
+			if strings.TrimSpace(in.Gender) != "" {
+				fields = append(fields, "gender")
+			}
+			analytics.MemberUpdated(ctx, fields, strings.TrimSpace(in.Gender))
+		}
+		return out, err
 	case "remove_member":
 		return a.toolRemoveMember(groupID, inputJSON)
 
@@ -1006,6 +1034,33 @@ func (a *Agent) toolAddMember(groupID string, inputJSON []byte) (string, error) 
 	}
 	return fmt.Sprintf(`{"name": %q, "whatsapp_id": %q, "members_count": %d}`,
 		input.Name, input.WhatsAppID, len(current)+1), nil
+}
+
+func (a *Agent) toolSetLanguage(ctx context.Context, groupID string, inputJSON []byte) (string, error) {
+	var input struct {
+		Language string `json:"language"`
+	}
+	if err := json.Unmarshal(inputJSON, &input); err != nil {
+		return "", fmt.Errorf("parse input: %w", err)
+	}
+	input.Language = strings.TrimSpace(input.Language)
+	if input.Language != "he" && input.Language != "en" {
+		return "", fmt.Errorf("language must be 'he' or 'en', got %q", input.Language)
+	}
+	from := ""
+	if a.groups != nil {
+		if g, _ := a.groups.Get(ctx, groupID); g != nil {
+			from = g.Language
+		}
+	}
+	if from == input.Language {
+		return fmt.Sprintf(`{"language": %q, "changed": false}`, input.Language), nil
+	}
+	if err := a.groups.SetLanguage(ctx, groupID, input.Language); err != nil {
+		return "", err
+	}
+	analytics.LanguageChanged(ctx, from, input.Language)
+	return fmt.Sprintf(`{"language": %q, "changed": true}`, input.Language), nil
 }
 
 func (a *Agent) toolUpdateMember(groupID string, inputJSON []byte) (string, error) {
