@@ -12,6 +12,7 @@ import (
 
 	"google.golang.org/genai"
 
+	"github.com/lizozom/whatsapp-nagger/internal/analytics"
 	"github.com/lizozom/whatsapp-nagger/internal/db"
 	"github.com/lizozom/whatsapp-nagger/internal/messenger"
 	"github.com/lizozom/whatsapp-nagger/internal/redact"
@@ -205,6 +206,7 @@ func (o *OnboardingAgent) toolSetLanguage(ctx context.Context, groupID string, i
 	if err := o.groups.SetLanguage(ctx, groupID, input.Language); err != nil {
 		return "", false, err
 	}
+	analytics.OnboardingLanguageSet(ctx)
 	return fmt.Sprintf(`{"language": %q}`, input.Language), false, nil
 }
 
@@ -254,8 +256,10 @@ func (o *OnboardingAgent) toolSetMember(ctx context.Context, groupID string, inp
 			return "", false, err
 		}
 	}
+	memberIndex := len(current) + boolToInt(!exists)
+	analytics.OnboardingMemberAdded(ctx, memberIndex)
 	return fmt.Sprintf(`{"name": %q, "whatsapp_id": %q, "gender": %q, "members_count": %d}`,
-		input.Name, input.WhatsAppID, input.Gender, len(current)+boolToInt(!exists)), false, nil
+		input.Name, input.WhatsAppID, input.Gender, memberIndex), false, nil
 }
 
 func (o *OnboardingAgent) toolSetTimezone(ctx context.Context, groupID string, inputJSON []byte) (string, bool, error) {
@@ -272,6 +276,7 @@ func (o *OnboardingAgent) toolSetTimezone(ctx context.Context, groupID string, i
 	if err := o.groups.SetTimezone(ctx, groupID, input.Timezone); err != nil {
 		return "", false, err
 	}
+	analytics.OnboardingTimezoneSet(ctx, analytics.TimezoneCategory(input.Timezone))
 	return fmt.Sprintf(`{"timezone": %q}`, input.Timezone), false, nil
 }
 
@@ -288,6 +293,7 @@ func (o *OnboardingAgent) toolSetDigestHour(ctx context.Context, groupID string,
 	if err := o.groups.SetDigestHour(ctx, groupID, input.Hour); err != nil {
 		return "", false, err
 	}
+	analytics.OnboardingDigestHourSet(ctx, analytics.DigestHourBucket(input.Hour))
 	return fmt.Sprintf(`{"hour": %d}`, input.Hour), false, nil
 }
 
@@ -321,6 +327,16 @@ func (o *OnboardingAgent) toolCompleteOnboarding(ctx context.Context, groupID st
 		return "", false, err
 	}
 	o.history.Discard(historyKey{GroupID: groupID, AgentKind: KindOnboarding})
+
+	// Onboarding duration is time-since-group-created. The CreatedAt field
+	// is best-effort RFC3339; if it doesn't parse we report "<1m" since
+	// that's the most common case for the missing-data path anyway.
+	dur := time.Minute
+	if t, parseErr := time.Parse(time.RFC3339, group.CreatedAt); parseErr == nil {
+		dur = time.Since(t)
+	}
+	analytics.OnboardingCompleted(ctx, analytics.OnboardingDurationBucket(dur))
+
 	slog.Info("onboarding complete", slog.String("group_id", redact.JID(groupID)))
 	return `{"status": "complete"}`, true, nil
 }

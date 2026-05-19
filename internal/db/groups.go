@@ -284,6 +284,22 @@ func (s *MemberStore) Close() error {
 	return s.db.Close()
 }
 
+// Count returns the number of members in the given group.
+// Used by the analytics layer to attach a group.participant_count
+// attribute to every outbound event without fetching the full member
+// list.
+func (s *MemberStore) Count(ctx context.Context, groupID string) (int, error) {
+	var n int
+	err := s.db.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM members WHERE group_id = ?`,
+		groupID,
+	).Scan(&n)
+	if err != nil {
+		return 0, fmt.Errorf("count members %s: %w", groupID, err)
+	}
+	return n, nil
+}
+
 // HasAnyMember reports whether the given whatsapp_id is a member of ANY
 // group. Used by the WhatsApp messenger to decide whether a 1:1 DM should
 // be redirected ("invite me to a group") or silently dropped (likely a

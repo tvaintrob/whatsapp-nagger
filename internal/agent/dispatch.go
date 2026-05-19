@@ -2,9 +2,13 @@ package agent
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"fmt"
 	"log/slog"
+	"time"
 
+	"github.com/lizozom/whatsapp-nagger/internal/analytics"
 	"github.com/lizozom/whatsapp-nagger/internal/db"
 	"github.com/lizozom/whatsapp-nagger/internal/messenger"
 	"github.com/lizozom/whatsapp-nagger/internal/redact"
@@ -18,18 +22,55 @@ import (
 // inbound message loop call into it.
 type Dispatcher struct {
 	groups     *db.GroupStore
+	counts     *turnCountsCache // 30s TTL'd (participant, pending-task) counts for analytics
 	main       *Agent
 	onboarding *OnboardingAgent
 	messenger  messenger.IMessenger
 }
 
-func NewDispatcher(groups *db.GroupStore, main *Agent, onboarding *OnboardingAgent, m messenger.IMessenger) *Dispatcher {
+func NewDispatcher(groups *db.GroupStore, tasks *db.TaskStore, main *Agent, onboarding *OnboardingAgent, m messenger.IMessenger) *Dispatcher {
 	return &Dispatcher{
 		groups:     groups,
+		counts:     newTurnCountsCache(tasks, 30*time.Second),
 		main:       main,
 		onboarding: onboarding,
 		messenger:  m,
 	}
+}
+
+// newTurnID returns a hex token for correlating events emitted during
+// one inbound message. Short, opaque, no PII. 16 hex chars = 64 bits
+// of entropy — more than enough to avoid collisions at this scale.
+func newTurnID() string {
+	var b [8]byte
+	_, _ = rand.Read(b[:])
+	return hex.EncodeToString(b[:])
+}
+
+// buildTurnContext fetches the per-group attributes that ride along
+// with every analytics event for this turn. Failures here are
+// non-fatal — the event still fires with whatever fields were
+// resolvable; nothing crashes the message-handling path.
+//
+// The (participant, pending-task) counts are sourced from a 30s TTL
+// cache to bound DB load under bursty per-group activity. The group
+// row read isn't cached separately because the dispatcher needs the
+// row for its routing decision anyway — same query either way.
+func (d *Dispatcher) buildTurnContext(ctx context.Context, groupID, sender, agentKind string, group *db.Group) analytics.TurnContext {
+	tc := analytics.TurnContext{
+		TurnID:      newTurnID(),
+		AgentKind:   agentKind,
+		GroupIDHash: redact.JID(groupID),
+		ActorIDHash: redact.Phone(sender),
+	}
+	if group != nil {
+		tc.GroupLang = group.Language
+		tc.GroupFinancial = group.FinancialEnabled
+	}
+	counts := d.counts.fetch(groupID)
+	tc.ParticipantCount = counts.Participants
+	tc.TasksPendingCount = counts.TasksPending
+	return tc
 }
 
 // Handle processes one inbound message. Loads the group row, routes to the
@@ -41,6 +82,25 @@ func (d *Dispatcher) Handle(ctx context.Context, groupID, sender, text string) e
 	if err != nil {
 		return fmt.Errorf("dispatcher: load group %s: %w", groupID, err)
 	}
+
+	// Decide which agent handles this turn before building the analytics
+	// context (we want agent.kind populated correctly on every event).
+	agentKind := "main"
+	if group != nil && group.OnboardingState != "complete" {
+		agentKind = "onboarding"
+	}
+	tc := d.buildTurnContext(ctx, groupID, sender, agentKind, group)
+	ctx = analytics.WithTurnContext(ctx, tc)
+
+	// Top-of-funnel event — fires for every inbound user turn. Downstream
+	// events share the same turn.id so Kibana funnels join cleanly.
+	analytics.MessageReceived(ctx,
+		analytics.MessageLengthBucket(text),
+		analytics.MessageLangHint(text),
+		false, // is_dm: dispatcher only sees group turns; DM redirect path emits its own event
+		"success",
+	)
+
 	if group == nil {
 		// Tenant zero may not have a row in dev (no migration run); fall through
 		// to the main agent rather than dropping. In prod the migration backfill

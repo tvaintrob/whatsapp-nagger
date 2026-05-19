@@ -175,6 +175,39 @@ func (s *TaskStore) UpdateTask(groupID string, groupSeq int64, fields TaskUpdate
 	return s.getByID(groupID, groupSeq)
 }
 
+// CountPending returns the number of pending tasks in groupID. Used by the
+// analytics layer to attach a group.tasks_pending_count attribute to every
+// event without fetching the whole task list.
+func (s *TaskStore) CountPending(groupID string) (int, error) {
+	var n int
+	err := s.db.QueryRow(
+		`SELECT COUNT(*) FROM tasks WHERE group_id = ? AND status = 'pending'`,
+		groupID,
+	).Scan(&n)
+	if err != nil {
+		return 0, fmt.Errorf("count pending tasks %s: %w", groupID, err)
+	}
+	return n, nil
+}
+
+// GroupCountsForAnalytics returns (member_count, pending_task_count) in a
+// single SQL roundtrip. Used by the dispatcher/scheduler to populate the
+// per-turn analytics context with minimal DB load. Returns zeros on error
+// — callers are expected to treat this as best-effort observability,
+// not a correctness boundary.
+func (s *TaskStore) GroupCountsForAnalytics(groupID string) (members int, tasksPending int, err error) {
+	err = s.db.QueryRow(
+		`SELECT
+		   (SELECT COUNT(*) FROM members WHERE group_id = ?),
+		   (SELECT COUNT(*) FROM tasks   WHERE group_id = ? AND status = 'pending')`,
+		groupID, groupID,
+	).Scan(&members, &tasksPending)
+	if err != nil {
+		return 0, 0, fmt.Errorf("group counts %s: %w", groupID, err)
+	}
+	return members, tasksPending, nil
+}
+
 // ReassignPending bulk-reassigns all pending tasks in groupID from oldName to
 // newName. Done tasks keep their original assignee (historical record per
 // Story 2.6). Returns the count of rows affected.
@@ -255,6 +288,13 @@ func (s *TaskStore) SetMeta(groupID, key, value string) error {
 		groupID, key, value, value,
 	)
 	return err
+}
+
+// GetByID is the exported alias of getByID. Used by callers outside the
+// db package (e.g. the agent's delete_task handler that needs to peek at
+// the task's metadata before deletion).
+func (s *TaskStore) GetByID(groupID string, groupSeq int64) (*Task, error) {
+	return s.getByID(groupID, groupSeq)
 }
 
 // getByID looks up a task by per-group sequence number. The function name is

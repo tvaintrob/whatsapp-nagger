@@ -14,6 +14,7 @@ import (
 
 	"google.golang.org/genai"
 
+	"github.com/lizozom/whatsapp-nagger/internal/analytics"
 	"github.com/lizozom/whatsapp-nagger/internal/db"
 	"github.com/lizozom/whatsapp-nagger/internal/messenger"
 	"github.com/lizozom/whatsapp-nagger/internal/version"
@@ -411,7 +412,7 @@ func (a *Agent) HandleMessage(ctx context.Context, groupID, sender, text string)
 			}
 			if part.FunctionCall != nil {
 				argsJSON, _ := json.Marshal(part.FunctionCall.Args)
-				toolResult, toolErr := a.ExecuteTool(groupID, part.FunctionCall.Name, argsJSON)
+				toolResult, toolErr := a.ExecuteTool(ctx, groupID, part.FunctionCall.Name, argsJSON)
 				response := toolResultToResponseMap(toolResult, toolErr)
 				toolResponseParts = append(toolResponseParts, &genai.Part{
 					FunctionResponse: &genai.FunctionResponse{
@@ -519,7 +520,7 @@ func ResolveMentions(text string) (string, []messenger.Mention) {
 	return resolveMentionsWithPhones(text, ParsePersonaPhones(LoadPersonas()))
 }
 
-func (a *Agent) ExecuteTool(groupID, name string, inputJSON []byte) (string, error) {
+func (a *Agent) ExecuteTool(ctx context.Context, groupID, name string, inputJSON []byte) (string, error) {
 	switch name {
 	case "add_task":
 		var input struct {
@@ -534,6 +535,10 @@ func (a *Agent) ExecuteTool(groupID, name string, inputJSON []byte) (string, err
 		if err != nil {
 			return "", err
 		}
+		analytics.TaskAdded(ctx,
+			input.Assignee != "",
+			analytics.DueRelativeBucket(input.DueDate, time.Now()),
+		)
 		task.Content = WrapTaskContent(task.Content)
 		b, _ := json.Marshal(task)
 		return string(b), nil
@@ -599,6 +604,33 @@ func (a *Agent) ExecuteTool(groupID, name string, inputJSON []byte) (string, err
 		if err != nil {
 			return "", err
 		}
+
+		// Analytics: special-case status→done as task_completed, otherwise a
+		// generic task_updated with the set of fields that changed.
+		if input.Status == "done" {
+			wasOverdue := task.DueDate != "" && task.DueDate < time.Now().Format("2006-01-02")
+			ageBucket := "same_day"
+			if t, parseErr := time.Parse(time.RFC3339, task.CreatedAt); parseErr == nil {
+				ageBucket = analytics.TaskAgeDaysBucket(t, time.Now())
+			}
+			analytics.TaskCompleted(ctx, ageBucket, wasOverdue)
+		} else {
+			var changed []string
+			if input.Status != "" {
+				changed = append(changed, "status")
+			}
+			if input.DueDate != "" {
+				changed = append(changed, "due_date")
+			}
+			if input.Content != "" {
+				changed = append(changed, "content")
+			}
+			if input.Assignee != "" {
+				changed = append(changed, "assignee")
+			}
+			analytics.TaskUpdated(ctx, changed)
+		}
+
 		task.Content = WrapTaskContent(task.Content)
 		b, _ := json.Marshal(task)
 		return string(b), nil
@@ -610,8 +642,18 @@ func (a *Agent) ExecuteTool(groupID, name string, inputJSON []byte) (string, err
 		if err := json.Unmarshal(inputJSON, &input); err != nil {
 			return "", fmt.Errorf("parse input: %w", err)
 		}
+		// Fetch the task first so we can populate task.age_days_bucket /
+		// was_completed on the analytics event before it's gone.
+		prior, _ := a.store.GetByID(groupID, input.ID)
 		if err := a.store.DeleteTask(groupID, input.ID); err != nil {
 			return "", err
+		}
+		if prior != nil {
+			ageBucket := "same_day"
+			if t, parseErr := time.Parse(time.RFC3339, prior.CreatedAt); parseErr == nil {
+				ageBucket = analytics.TaskAgeDaysBucket(t, time.Now())
+			}
+			analytics.TaskDeleted(ctx, ageBucket, prior.Status == "done")
 		}
 		return `{"deleted": true}`, nil
 

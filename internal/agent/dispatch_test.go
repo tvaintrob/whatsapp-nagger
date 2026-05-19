@@ -98,7 +98,7 @@ func newDispatchTestEnv(t *testing.T) (*Dispatcher, *db.GroupStore, *History, *r
 	if err != nil {
 		t.Fatalf("NewOnboardingAgent: %v", err)
 	}
-	return NewDispatcher(gs, main, onb, rec), gs, history, rec
+	return NewDispatcher(gs, main.store, main, onb, rec), gs, history, rec
 }
 
 func TestDispatcher_RoutesInProgressToOnboarding(t *testing.T) {

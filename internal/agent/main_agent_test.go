@@ -48,7 +48,7 @@ func newTestAgent(t *testing.T) *Agent {
 func TestExecuteToolAddTask(t *testing.T) {
 	a := newTestAgent(t)
 
-	result, err := a.ExecuteTool(testGroupID, "add_task", []byte(`{"content":"Fix sink","assignee":"Bob","due_date":"2026-03-25"}`))
+	result, err := a.ExecuteTool(context.Background(), testGroupID, "add_task", []byte(`{"content":"Fix sink","assignee":"Bob","due_date":"2026-03-25"}`))
 	if err != nil {
 		t.Fatalf("ExecuteTool add_task: %v", err)
 	}
@@ -71,10 +71,10 @@ func TestExecuteToolAddTask(t *testing.T) {
 func TestExecuteToolListTasks(t *testing.T) {
 	a := newTestAgent(t)
 
-	a.ExecuteTool(testGroupID, "add_task", []byte(`{"content":"Task 1","assignee":"Bob"}`))
-	a.ExecuteTool(testGroupID, "add_task", []byte(`{"content":"Task 2","assignee":"Alice"}`))
+	a.ExecuteTool(context.Background(), testGroupID, "add_task", []byte(`{"content":"Task 1","assignee":"Bob"}`))
+	a.ExecuteTool(context.Background(), testGroupID, "add_task", []byte(`{"content":"Task 2","assignee":"Alice"}`))
 
-	result, err := a.ExecuteTool(testGroupID, "list_tasks", []byte(`{"assignee":"Bob"}`))
+	result, err := a.ExecuteTool(context.Background(), testGroupID, "list_tasks", []byte(`{"assignee":"Bob"}`))
 	if err != nil {
 		t.Fatalf("ExecuteTool list_tasks: %v", err)
 	}
@@ -91,7 +91,7 @@ func TestExecuteToolListTasks(t *testing.T) {
 func TestExecuteToolListTasksEmpty(t *testing.T) {
 	a := newTestAgent(t)
 
-	result, err := a.ExecuteTool(testGroupID, "list_tasks", []byte(`{}`))
+	result, err := a.ExecuteTool(context.Background(), testGroupID, "list_tasks", []byte(`{}`))
 	if err != nil {
 		t.Fatalf("ExecuteTool list_tasks: %v", err)
 	}
@@ -340,13 +340,13 @@ func TestExecuteToolUpdateTask_AssigneeValidatedAgainstMembers(t *testing.T) {
 	ms.Add(ctx, testGroupID, db.Member{GroupID: testGroupID, WhatsAppID: "100000000001", DisplayName: "Alice"})
 	ms.Add(ctx, testGroupID, db.Member{GroupID: testGroupID, WhatsAppID: "100000000002", DisplayName: "Bob"})
 
-	addResult, _ := a.ExecuteTool(testGroupID, "add_task", []byte(`{"content":"Fix sink","assignee":"Bob"}`))
+	addResult, _ := a.ExecuteTool(context.Background(), testGroupID, "add_task", []byte(`{"content":"Fix sink","assignee":"Bob"}`))
 	var added db.Task
 	json.Unmarshal([]byte(addResult), &added)
 
 	// Reassign to a known member → success.
 	input, _ := json.Marshal(map[string]any{"id": added.ID, "assignee": "Alice"})
-	result, err := a.ExecuteTool(testGroupID, "update_task", input)
+	result, err := a.ExecuteTool(context.Background(), testGroupID, "update_task", input)
 	if err != nil {
 		t.Fatalf("reassign to known member: %v", err)
 	}
@@ -362,12 +362,12 @@ func TestExecuteToolUpdateTask_RefusesUnknownAssignee(t *testing.T) {
 	ctx := context.Background()
 	ms.Add(ctx, testGroupID, db.Member{GroupID: testGroupID, WhatsAppID: "100000000001", DisplayName: "Alice"})
 
-	addResult, _ := a.ExecuteTool(testGroupID, "add_task", []byte(`{"content":"Fix sink","assignee":"Alice"}`))
+	addResult, _ := a.ExecuteTool(context.Background(), testGroupID, "add_task", []byte(`{"content":"Fix sink","assignee":"Alice"}`))
 	var added db.Task
 	json.Unmarshal([]byte(addResult), &added)
 
 	input, _ := json.Marshal(map[string]any{"id": added.ID, "assignee": "Carol"})
-	_, err := a.ExecuteTool(testGroupID, "update_task", input)
+	_, err := a.ExecuteTool(context.Background(), testGroupID, "update_task", input)
 	if err == nil {
 		t.Fatal("expected refusal — Carol is not a member")
 	}
@@ -378,12 +378,12 @@ func TestExecuteToolUpdateTask_RefusesUnknownAssignee(t *testing.T) {
 
 func TestExecuteToolUpdateTask_ContentOnly(t *testing.T) {
 	a, _ := newTestAgentWithMembers(t)
-	addResult, _ := a.ExecuteTool(testGroupID, "add_task", []byte(`{"content":"Fix sink","assignee":"Alice"}`))
+	addResult, _ := a.ExecuteTool(context.Background(), testGroupID, "add_task", []byte(`{"content":"Fix sink","assignee":"Alice"}`))
 	var added db.Task
 	json.Unmarshal([]byte(addResult), &added)
 
 	input, _ := json.Marshal(map[string]any{"id": added.ID, "content": "Fix the kitchen sink"})
-	result, err := a.ExecuteTool(testGroupID, "update_task", input)
+	result, err := a.ExecuteTool(context.Background(), testGroupID, "update_task", input)
 	if err != nil {
 		t.Fatalf("content-only update: %v", err)
 	}
@@ -396,12 +396,12 @@ func TestExecuteToolUpdateTask_ContentOnly(t *testing.T) {
 
 func TestExecuteToolUpdateTask_RefusesEmptyUpdate(t *testing.T) {
 	a, _ := newTestAgentWithMembers(t)
-	addResult, _ := a.ExecuteTool(testGroupID, "add_task", []byte(`{"content":"Fix sink","assignee":"Alice"}`))
+	addResult, _ := a.ExecuteTool(context.Background(), testGroupID, "add_task", []byte(`{"content":"Fix sink","assignee":"Alice"}`))
 	var added db.Task
 	json.Unmarshal([]byte(addResult), &added)
 
 	input, _ := json.Marshal(map[string]any{"id": added.ID})
-	_, err := a.ExecuteTool(testGroupID, "update_task", input)
+	_, err := a.ExecuteTool(context.Background(), testGroupID, "update_task", input)
 	if err == nil {
 		t.Fatal("expected refusal — no fields provided")
 	}
@@ -413,12 +413,12 @@ func TestExecuteToolUpdateTask_RefusesEmptyUpdate(t *testing.T) {
 func TestExecuteToolUpdateTask(t *testing.T) {
 	a := newTestAgent(t)
 
-	addResult, _ := a.ExecuteTool(testGroupID, "add_task", []byte(`{"content":"Fix sink","assignee":"Bob"}`))
+	addResult, _ := a.ExecuteTool(context.Background(), testGroupID, "add_task", []byte(`{"content":"Fix sink","assignee":"Bob"}`))
 	var added db.Task
 	json.Unmarshal([]byte(addResult), &added)
 
 	input, _ := json.Marshal(map[string]any{"id": added.ID, "status": "done"})
-	result, err := a.ExecuteTool(testGroupID, "update_task", input)
+	result, err := a.ExecuteTool(context.Background(), testGroupID, "update_task", input)
 	if err != nil {
 		t.Fatalf("ExecuteTool update_task: %v", err)
 	}
@@ -433,12 +433,12 @@ func TestExecuteToolUpdateTask(t *testing.T) {
 func TestExecuteToolDeleteTask(t *testing.T) {
 	a := newTestAgent(t)
 
-	addResult, _ := a.ExecuteTool(testGroupID, "add_task", []byte(`{"content":"Fix sink","assignee":"Bob"}`))
+	addResult, _ := a.ExecuteTool(context.Background(), testGroupID, "add_task", []byte(`{"content":"Fix sink","assignee":"Bob"}`))
 	var added db.Task
 	json.Unmarshal([]byte(addResult), &added)
 
 	input, _ := json.Marshal(map[string]any{"id": added.ID})
-	result, err := a.ExecuteTool(testGroupID, "delete_task", input)
+	result, err := a.ExecuteTool(context.Background(), testGroupID, "delete_task", input)
 	if err != nil {
 		t.Fatalf("ExecuteTool delete_task: %v", err)
 	}
@@ -447,7 +447,7 @@ func TestExecuteToolDeleteTask(t *testing.T) {
 	}
 
 	// Verify it's gone
-	listResult, _ := a.ExecuteTool(testGroupID, "list_tasks", []byte(`{}`))
+	listResult, _ := a.ExecuteTool(context.Background(), testGroupID, "list_tasks", []byte(`{}`))
 	if listResult != "null" && listResult != "[]" {
 		var tasks []db.Task
 		json.Unmarshal([]byte(listResult), &tasks)
@@ -460,7 +460,7 @@ func TestExecuteToolDeleteTask(t *testing.T) {
 func TestExecuteToolUnknown(t *testing.T) {
 	a := newTestAgent(t)
 
-	_, err := a.ExecuteTool(testGroupID, "nonexistent", []byte(`{}`))
+	_, err := a.ExecuteTool(context.Background(), testGroupID, "nonexistent", []byte(`{}`))
 	if err == nil {
 		t.Fatal("expected error for unknown tool")
 	}
@@ -469,7 +469,7 @@ func TestExecuteToolUnknown(t *testing.T) {
 func TestExecuteToolBadJSON(t *testing.T) {
 	a := newTestAgent(t)
 
-	_, err := a.ExecuteTool(testGroupID, "add_task", []byte(`not json`))
+	_, err := a.ExecuteTool(context.Background(), testGroupID, "add_task", []byte(`not json`))
 	if err == nil {
 		t.Fatal("expected error for bad JSON input")
 	}

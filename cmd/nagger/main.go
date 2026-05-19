@@ -13,16 +13,32 @@ import (
 
 	"github.com/joho/godotenv"
 	"github.com/lizozom/whatsapp-nagger/internal/agent"
+	"github.com/lizozom/whatsapp-nagger/internal/analytics"
 	"github.com/lizozom/whatsapp-nagger/internal/api"
 	"github.com/lizozom/whatsapp-nagger/internal/db"
 	"github.com/lizozom/whatsapp-nagger/internal/ingest"
 	"github.com/lizozom/whatsapp-nagger/internal/messenger"
 	"github.com/lizozom/whatsapp-nagger/internal/redact"
 	"github.com/lizozom/whatsapp-nagger/internal/scheduler"
+	"github.com/lizozom/whatsapp-nagger/internal/version"
 )
 
 func main() {
 	godotenv.Load()
+
+	// Analytics — graceful no-op when OTEL_EXPORTER_OTLP_ENDPOINT isn't set
+	// (terminal-mode dev, CI, etc.). Errors here are non-fatal: the bot
+	// still works without telemetry, so we log and continue.
+	shutdownAnalytics, err := analytics.Init(context.Background(), "nagger", version.Version)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Analytics init failed (continuing without): %v\n", err)
+		shutdownAnalytics = func(context.Context) error { return nil }
+	}
+	defer func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = shutdownAnalytics(ctx)
+	}()
 
 	tasksDBPath := os.Getenv("TASKS_DB_PATH")
 	if tasksDBPath == "" {
@@ -154,7 +170,7 @@ func main() {
 		fmt.Fprintf(os.Stderr, "Failed to init onboarding agent: %v\n", err)
 		os.Exit(1)
 	}
-	dispatcher := agent.NewDispatcher(groupStore, mainAgent, onboardingAgent, m)
+	dispatcher := agent.NewDispatcher(groupStore, store, mainAgent, onboardingAgent, m)
 
 	// Start the single HTTP server.
 	port := os.Getenv("INGEST_PORT")
