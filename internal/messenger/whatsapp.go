@@ -514,9 +514,9 @@ func (wa *WhatsApp) humanize(chat types.JID) {
 	}
 }
 
-// humanizeDelay returns a uniform random pause in [2s, 10s).
+// humanizeDelay returns a uniform random pause in [2s, 7s).
 func humanizeDelay() time.Duration {
-	return 2*time.Second + time.Duration(rand.Int64N(8000))*time.Millisecond
+	return 2*time.Second + time.Duration(rand.Int64N(5000))*time.Millisecond
 }
 
 // RegisterRoutes adds WhatsApp-specific HTTP handlers (health check, pairing

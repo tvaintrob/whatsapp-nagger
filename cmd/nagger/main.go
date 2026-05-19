@@ -9,6 +9,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/joho/godotenv"
@@ -221,6 +222,16 @@ func main() {
 		}
 	}
 
+	// Per-group serial, cross-group parallel. The humanize delay
+	// (2-7s typing pause) used to block the entire message loop;
+	// at 1000+ groups this would tip back-of-channel messages over
+	// the buffer cap during bursty hours. Goroutine per inbound
+	// keeps the loop draining at full speed. The per-group mutex
+	// preserves response ordering inside one group so a fast follow-up
+	// can't lap a still-typing earlier reply.
+	groupLocks := &groupMutexes{m: make(map[string]*sync.Mutex)}
+	var inflight sync.WaitGroup
+
 	for {
 		msg, err := m.Read()
 		if err != nil {
@@ -229,13 +240,46 @@ func main() {
 		if msg.Text == "" {
 			continue
 		}
+		inflight.Add(1)
+		go func(msg messenger.Message) {
+			defer inflight.Done()
+			mu := groupLocks.lock(msg.GroupID)
+			mu.Lock()
+			defer mu.Unlock()
 
-		if err := dispatcher.Handle(context.Background(), msg.GroupID, msg.Sender, msg.Text); err != nil {
-			slog.Error("dispatch handle failed",
-				slog.String("group_id", redact.JID(msg.GroupID)),
-				slog.String("error", err.Error()))
-			m.Write(msg.GroupID, "Error: "+err.Error())
-		}
+			if err := dispatcher.Handle(context.Background(), msg.GroupID, msg.Sender, msg.Text); err != nil {
+				slog.Error("dispatch handle failed",
+					slog.String("group_id", redact.JID(msg.GroupID)),
+					slog.String("error", err.Error()))
+				m.Write(msg.GroupID, "Error: "+err.Error())
+			}
+		}(msg)
 	}
+
+	// Drain in-flight handlers on shutdown so messages mid-typing-pause
+	// aren't lost when the binary exits. Important for graceful deploys
+	// — the previous version would orphan any goroutines still inside
+	// the 2-7s humanize sleep.
+	inflight.Wait()
+}
+
+// groupMutexes hands out one *sync.Mutex per WhatsApp group id, lazily.
+// Used by the inbound message loop to serialize handling within a single
+// group (so replies stay in order) while allowing cross-group parallelism.
+// Entries are never evicted — at ~1000 groups the memory is trivial.
+type groupMutexes struct {
+	mu sync.Mutex
+	m  map[string]*sync.Mutex
+}
+
+func (g *groupMutexes) lock(groupID string) *sync.Mutex {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	mu, ok := g.m[groupID]
+	if !ok {
+		mu = &sync.Mutex{}
+		g.m[groupID] = mu
+	}
+	return mu
 }
 

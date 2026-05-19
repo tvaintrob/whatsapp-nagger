@@ -550,6 +550,8 @@ func (a *Agent) ExecuteTool(ctx context.Context, groupID, name string, inputJSON
 		analytics.TaskAdded(ctx,
 			input.Assignee != "",
 			analytics.DueRelativeBucket(input.DueDate, time.Now()),
+			input.Content,
+			input.DueDate,
 		)
 		task.Content = WrapTaskContent(task.Content)
 		b, _ := json.Marshal(task)
@@ -640,7 +642,7 @@ func (a *Agent) ExecuteTool(ctx context.Context, groupID, name string, inputJSON
 			if input.Assignee != "" {
 				changed = append(changed, "assignee")
 			}
-			analytics.TaskUpdated(ctx, changed)
+			analytics.TaskUpdated(ctx, changed, task.Content, task.DueDate)
 		}
 
 		task.Content = WrapTaskContent(task.Content)

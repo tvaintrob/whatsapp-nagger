@@ -32,10 +32,12 @@ func MessageReceived(ctx context.Context, lengthBucket, langHint string, isDM bo
 
 // --- Task lifecycle ---
 
-func TaskAdded(ctx context.Context, hasAssignee bool, dueRelative string) {
+func TaskAdded(ctx context.Context, hasAssignee bool, dueRelative, content, dueDate string) {
 	emit(ctx, "task_added", "success",
 		otellog.Bool("task.has_assignee", hasAssignee),
 		otellog.String("task.due_relative", dueRelative),
+		otellog.String("task.content", content),
+		otellog.String("task.due_date", dueDate),
 	)
 }
 
@@ -53,11 +55,13 @@ func TaskDeleted(ctx context.Context, ageDaysBucket string, wasCompleted bool) {
 	)
 }
 
-func TaskUpdated(ctx context.Context, fieldsChanged []string) {
+func TaskUpdated(ctx context.Context, fieldsChanged []string, content, dueDate string) {
 	// Render as a comma-separated string for Elastic friendliness — array
 	// indexing of low-cardinality enums is fine and queryable.
 	emit(ctx, "task_updated", "success",
 		otellog.String("task.fields_changed", joinCSV(fieldsChanged)),
+		otellog.String("task.content", content),
+		otellog.String("task.due_date", dueDate),
 	)
 }
 
