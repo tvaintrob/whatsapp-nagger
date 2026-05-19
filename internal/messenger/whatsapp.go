@@ -499,16 +499,24 @@ func (wa *WhatsApp) Write(groupID, text string) error {
 // rather than instant. Best-effort — a presence-send failure is
 // silently ignored (the actual SendMessage call still goes out).
 //
-// 2-5 seconds is well inside WhatsApp's typing-indicator timeout, so a
-// single presence event covers the whole pause without needing refresh.
+// WhatsApp's typing indicator times out around 10s, so we refresh the
+// presence halfway through the longest possible delay. Cheap insurance
+// against the "typing…" UI vanishing before the message arrives.
 func (wa *WhatsApp) humanize(chat types.JID) {
 	_ = wa.client.SendChatPresence(context.Background(), chat, types.ChatPresenceComposing, types.ChatPresenceMediaText)
-	time.Sleep(humanizeDelay())
+	delay := humanizeDelay()
+	if delay > 6*time.Second {
+		time.Sleep(5 * time.Second)
+		_ = wa.client.SendChatPresence(context.Background(), chat, types.ChatPresenceComposing, types.ChatPresenceMediaText)
+		time.Sleep(delay - 5*time.Second)
+	} else {
+		time.Sleep(delay)
+	}
 }
 
-// humanizeDelay returns a uniform random pause in [2s, 5s).
+// humanizeDelay returns a uniform random pause in [2s, 10s).
 func humanizeDelay() time.Duration {
-	return 2*time.Second + time.Duration(rand.Int64N(3000))*time.Millisecond
+	return 2*time.Second + time.Duration(rand.Int64N(8000))*time.Millisecond
 }
 
 // RegisterRoutes adds WhatsApp-specific HTTP handlers (health check, pairing
