@@ -5,10 +5,12 @@ import (
 	"database/sql"
 	"fmt"
 	"log/slog"
+	"math/rand/v2"
 	"net/http"
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
 	_ "modernc.org/sqlite"
 
@@ -484,10 +486,29 @@ func (wa *WhatsApp) Write(groupID, text string) error {
 	if err != nil {
 		return fmt.Errorf("invalid group_id %q: %w", groupID, err)
 	}
+	wa.humanize(jid)
 	_, err = wa.client.SendMessage(context.Background(), jid, &waE2E.Message{
 		Conversation: proto.String("🤖 " + text),
 	})
 	return err
+}
+
+// humanize fires the WhatsApp "typing…" presence indicator at the given
+// chat and pauses for a small random interval before returning. Used
+// inside Write/WriteWithMentions so the bot's replies feel composed
+// rather than instant. Best-effort — a presence-send failure is
+// silently ignored (the actual SendMessage call still goes out).
+//
+// 2-5 seconds is well inside WhatsApp's typing-indicator timeout, so a
+// single presence event covers the whole pause without needing refresh.
+func (wa *WhatsApp) humanize(chat types.JID) {
+	_ = wa.client.SendChatPresence(context.Background(), chat, types.ChatPresenceComposing, types.ChatPresenceMediaText)
+	time.Sleep(humanizeDelay())
+}
+
+// humanizeDelay returns a uniform random pause in [2s, 5s).
+func humanizeDelay() time.Duration {
+	return 2*time.Second + time.Duration(rand.Int64N(3000))*time.Millisecond
 }
 
 // RegisterRoutes adds WhatsApp-specific HTTP handlers (health check, pairing
@@ -561,6 +582,7 @@ func (wa *WhatsApp) WriteWithMentions(groupID, text string, mentions []Mention) 
 		jids[i] = m.Phone + "@s.whatsapp.net"
 	}
 
+	wa.humanize(jid)
 	_, err = wa.client.SendMessage(context.Background(), jid, &waE2E.Message{
 		ExtendedTextMessage: &waE2E.ExtendedTextMessage{
 			Text: proto.String("🤖 " + text),
