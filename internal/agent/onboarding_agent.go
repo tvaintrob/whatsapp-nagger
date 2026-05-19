@@ -77,7 +77,7 @@ func (o *OnboardingAgent) Handle(ctx context.Context, groupID, sender, text stri
 	tools := []*genai.Tool{{FunctionDeclarations: fns}}
 	systemPrompt := buildOnboardingSystemPrompt(group, members)
 
-	maxOutputTokens := int32(2048)
+	maxOutputTokens := int32(8192)
 	thinkingBudget := int32(0) // Pro's floor; full disable not allowed.
 	for {
 		cfg := &genai.GenerateContentConfig{
