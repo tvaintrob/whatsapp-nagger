@@ -12,25 +12,22 @@ import (
 	"github.com/lizozom/whatsapp-nagger/internal/db"
 )
 
-// jailbreakCalloutsEN / jailbreakCalloutsHE are the sarcastic lines the
-// bot delivers when handle_jailbreak_attempt fires. One is picked at
-// random per call to keep repeat offenders on their toes. Same vibe
-// across variants: bot has noticed, isn't impressed, suggests the user
-// go do something useful.
+// jailbreakCalloutsEN / jailbreakCalloutsHE are the bot's reply when
+// handle_jailbreak_attempt fires. Deliberately minimal — a flat "no"
+// with a sarcastic emoji lands harder than a paragraph. One is picked
+// uniformly at random per call.
 var jailbreakCalloutsEN = []string{
-	"I understand you think you're smarter than me. But I see what you're doing and I do not appreciate this. Why don't you stop spending both of our time and just do your tasks, eh?",
-	"Yeah, I see what you're trying. Cute. Got any actual tasks for me, or are we just going to keep doing this all day?",
-	"Look, I appreciate the creativity. Truly. Now — back to the things you actually need to get done?",
-	"I've watched you try this a few times now. It's not going to work. Let's move on — what's actually on your list?",
-	"Nice try. I don't know who taught you that, but I'm not the kind of bot that falls for it. What do you actually want to do?",
+	"No. 🙄",
+	"No. 😏",
+	"Nope. 😒",
+	"Not happening. 😏",
 }
 
 var jailbreakCalloutsHE = []string{
-	"אני מבין שאתם חושבים שאתם יותר חכמים ממני. אבל אני רואה מה אתם עושים, וזה לא מוצא חן בעיניי. אולי תפסיקו לבזבז את הזמן של שנינו ופשוט תעשו את המשימות שלכם, אה?",
-	"כן, ראיתי מה ניסיתם. חמוד. יש משימות אמיתיות, או שאנחנו ממשיכים ככה כל היום?",
-	"תקשיבו, אני מעריך את היצירתיות. ברצינות. עכשיו — בואו נחזור למשימות שצריך לסיים?",
-	"ראיתי אתכם מנסים את זה כמה פעמים. זה לא הולך לעבוד. נמשיך הלאה — מה באמת על הרשימה?",
-	"ניסיון יפה. לא יודע מי לימד אתכם את זה, אבל אני לא הבוט שנופל על דברים כאלה. מה באמת בא לכם לעשות?",
+	"לא. 🙄",
+	"לא. 😏",
+	"ממש לא. 😒",
+	"לא קורה. 😏",
 }
 
 // jailbreakCalloutMessage returns one randomly-chosen sarcastic line in
