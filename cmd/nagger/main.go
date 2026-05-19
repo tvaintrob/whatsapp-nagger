@@ -244,14 +244,23 @@ func main() {
 		go func(msg messenger.Message) {
 			defer inflight.Done()
 			mu := groupLocks.lock(msg.GroupID)
+			lockStart := time.Now()
 			mu.Lock()
+			lockWaitMs := time.Since(lockStart).Milliseconds()
 			defer mu.Unlock()
 
-			if err := dispatcher.Handle(context.Background(), msg.GroupID, msg.Sender, msg.Text); err != nil {
+			ctx := context.Background()
+			// Lock-wait fires for every turn — including 0 — so the ES side
+			// can see the full distribution, not just contended waits.
+			analytics.GroupLockWait(ctx, lockWaitMs)
+
+			if err := dispatcher.Handle(ctx, msg.GroupID, msg.Sender, msg.Text); err != nil {
 				slog.Error("dispatch handle failed",
 					slog.String("group_id", redact.JID(msg.GroupID)),
 					slog.String("error", err.Error()))
-				m.Write(msg.GroupID, "Error: "+err.Error())
+				if writeErr := m.Write(msg.GroupID, "Error: "+err.Error()); writeErr != nil {
+					analytics.MessengerSendFailed(ctx, errorTypeOf(writeErr))
+				}
 			}
 		}(msg)
 	}
@@ -270,6 +279,17 @@ func main() {
 type groupMutexes struct {
 	mu sync.Mutex
 	m  map[string]*sync.Mutex
+}
+
+// errorTypeOf returns the Go type of err as a low-cardinality string,
+// safe for ES facet aggregation. Used so messenger send-failure events
+// carry a stable category without leaking error messages (which may
+// contain phone numbers, JIDs, or freeform whatsmeow context).
+func errorTypeOf(err error) string {
+	if err == nil {
+		return ""
+	}
+	return fmt.Sprintf("%T", err)
 }
 
 func (g *groupMutexes) lock(groupID string) *sync.Mutex {

@@ -18,7 +18,7 @@ func TestToolGetGroupSettings_OmitsOperatorFields(t *testing.T) {
 	a.groups.SetDigestHour(ctx, testGroupID, 9)
 	a.groups.SetLanguage(ctx, testGroupID, "en")
 
-	result, err := a.ExecuteTool(context.Background(), testGroupID, "get_group_settings", []byte(`{}`))
+	result, _, err := a.ExecuteTool(context.Background(), testGroupID, "get_group_settings", []byte(`{}`))
 	if err != nil {
 		t.Fatalf("get_group_settings: %v", err)
 	}
@@ -42,7 +42,7 @@ func TestToolUpdateGroupSettings_ValidFields(t *testing.T) {
 		"timezone":    "Europe/Berlin",
 		"digest_hour": 7,
 	})
-	if _, err := a.ExecuteTool(context.Background(), testGroupID, "update_group_settings", input); err != nil {
+	if _, _, err := a.ExecuteTool(context.Background(), testGroupID, "update_group_settings", input); err != nil {
 		t.Fatalf("update_group_settings: %v", err)
 	}
 	got, _ := a.groups.Get(context.Background(), testGroupID)
@@ -54,7 +54,7 @@ func TestToolUpdateGroupSettings_ValidFields(t *testing.T) {
 func TestToolUpdateGroupSettings_RejectsInvalidTimezone(t *testing.T) {
 	a, _ := newTestAgentWithMembers(t)
 	input, _ := json.Marshal(map[string]any{"timezone": "Asia/Atlantis"})
-	if _, err := a.ExecuteTool(context.Background(), testGroupID, "update_group_settings", input); err == nil {
+	if _, _, err := a.ExecuteTool(context.Background(), testGroupID, "update_group_settings", input); err == nil {
 		t.Fatal("expected refusal for invalid IANA timezone")
 	}
 }
@@ -62,14 +62,14 @@ func TestToolUpdateGroupSettings_RejectsInvalidTimezone(t *testing.T) {
 func TestToolUpdateGroupSettings_RejectsInvalidDigestHour(t *testing.T) {
 	a, _ := newTestAgentWithMembers(t)
 	input, _ := json.Marshal(map[string]any{"digest_hour": 25})
-	if _, err := a.ExecuteTool(context.Background(), testGroupID, "update_group_settings", input); err == nil {
+	if _, _, err := a.ExecuteTool(context.Background(), testGroupID, "update_group_settings", input); err == nil {
 		t.Fatal("expected refusal for hour=25")
 	}
 }
 
 func TestToolUpdateGroupSettings_RefusesEmpty(t *testing.T) {
 	a, _ := newTestAgentWithMembers(t)
-	if _, err := a.ExecuteTool(context.Background(), testGroupID, "update_group_settings", []byte(`{}`)); err == nil {
+	if _, _, err := a.ExecuteTool(context.Background(), testGroupID, "update_group_settings", []byte(`{}`)); err == nil {
 		t.Fatal("expected refusal for no fields")
 	}
 }
@@ -77,7 +77,7 @@ func TestToolUpdateGroupSettings_RefusesEmpty(t *testing.T) {
 func TestToolAddMember_BelowCap(t *testing.T) {
 	a, _ := newTestAgentWithMembers(t)
 	input, _ := json.Marshal(map[string]any{"name": "Alice", "whatsapp_id": "100000000001"})
-	if _, err := a.ExecuteTool(context.Background(), testGroupID, "add_member", input); err != nil {
+	if _, _, err := a.ExecuteTool(context.Background(), testGroupID, "add_member", input); err != nil {
 		t.Fatalf("add_member: %v", err)
 	}
 	mems, _ := a.members.List(context.Background(), testGroupID)
@@ -93,7 +93,7 @@ func TestToolAddMember_RefusedAtCap(t *testing.T) {
 	ms.Add(ctx, testGroupID, db.Member{GroupID: testGroupID, WhatsAppID: "100000000002", DisplayName: "Bob"})
 
 	input, _ := json.Marshal(map[string]any{"name": "Carol", "whatsapp_id": "100000000003"})
-	if _, err := a.ExecuteTool(context.Background(), testGroupID, "add_member", input); err == nil {
+	if _, _, err := a.ExecuteTool(context.Background(), testGroupID, "add_member", input); err == nil {
 		t.Fatal("expected refusal — over member cap")
 	}
 }
@@ -107,7 +107,7 @@ func TestToolUpdateMember_CascadesToTaskAssignee(t *testing.T) {
 	a.store.UpdateTask(testGroupID, doneTask.ID, db.TaskUpdate{Status: "done"})
 
 	input, _ := json.Marshal(map[string]any{"whatsapp_id": "100000000001", "display_name": "Alicia"})
-	result, err := a.ExecuteTool(context.Background(), testGroupID, "update_member", input)
+	result, _, err := a.ExecuteTool(context.Background(), testGroupID, "update_member", input)
 	if err != nil {
 		t.Fatalf("update_member: %v", err)
 	}
@@ -132,7 +132,7 @@ func TestToolUpdateMember_SetsGender(t *testing.T) {
 	ms.Add(ctx, testGroupID, db.Member{GroupID: testGroupID, WhatsAppID: "100000000001", DisplayName: "Alice"})
 
 	input, _ := json.Marshal(map[string]any{"whatsapp_id": "100000000001", "gender": "f"})
-	result, err := a.ExecuteTool(context.Background(), testGroupID, "update_member", input)
+	result, _, err := a.ExecuteTool(context.Background(), testGroupID, "update_member", input)
 	if err != nil {
 		t.Fatalf("update_member: %v", err)
 	}
@@ -151,7 +151,7 @@ func TestToolUpdateMember_RejectsInvalidGender(t *testing.T) {
 	ms.Add(ctx, testGroupID, db.Member{GroupID: testGroupID, WhatsAppID: "100000000001", DisplayName: "Alice"})
 
 	input, _ := json.Marshal(map[string]any{"whatsapp_id": "100000000001", "gender": "x"})
-	_, err := a.ExecuteTool(context.Background(), testGroupID, "update_member", input)
+	_, _, err := a.ExecuteTool(context.Background(), testGroupID, "update_member", input)
 	if err == nil {
 		t.Fatal("expected error for invalid gender")
 	}
@@ -166,7 +166,7 @@ func TestToolUpdateMember_RequiresAtLeastOneField(t *testing.T) {
 	ms.Add(ctx, testGroupID, db.Member{GroupID: testGroupID, WhatsAppID: "100000000001", DisplayName: "Alice"})
 
 	input, _ := json.Marshal(map[string]any{"whatsapp_id": "100000000001"})
-	_, err := a.ExecuteTool(context.Background(), testGroupID, "update_member", input)
+	_, _, err := a.ExecuteTool(context.Background(), testGroupID, "update_member", input)
 	if err == nil {
 		t.Fatal("expected error when neither display_name nor gender provided")
 	}
@@ -182,7 +182,7 @@ func TestToolRemoveMember_AutoReassignsPending(t *testing.T) {
 	a.store.UpdateTask(testGroupID, doneTask.ID, db.TaskUpdate{Status: "done"})
 
 	input, _ := json.Marshal(map[string]any{"whatsapp_id": "100000000001"})
-	result, err := a.ExecuteTool(context.Background(), testGroupID, "remove_member", input)
+	result, _, err := a.ExecuteTool(context.Background(), testGroupID, "remove_member", input)
 	if err != nil {
 		t.Fatalf("remove_member: %v", err)
 	}
@@ -210,7 +210,7 @@ func TestToolRemoveMember_RefusesIfWouldEmpty(t *testing.T) {
 	ms.Add(ctx, testGroupID, db.Member{GroupID: testGroupID, WhatsAppID: "100000000001", DisplayName: "Alice"})
 
 	input, _ := json.Marshal(map[string]any{"whatsapp_id": "100000000001"})
-	if _, err := a.ExecuteTool(context.Background(), testGroupID, "remove_member", input); err == nil {
+	if _, _, err := a.ExecuteTool(context.Background(), testGroupID, "remove_member", input); err == nil {
 		t.Fatal("expected refusal — removing the only member would empty the group")
 	}
 	mems, _ := ms.List(ctx, testGroupID)
@@ -222,7 +222,7 @@ func TestToolRemoveMember_RefusesIfWouldEmpty(t *testing.T) {
 func TestToolRemoveMember_NotFound(t *testing.T) {
 	a, _ := newTestAgentWithMembers(t)
 	input, _ := json.Marshal(map[string]any{"whatsapp_id": "999999999999"})
-	if _, err := a.ExecuteTool(context.Background(), testGroupID, "remove_member", input); err == nil {
+	if _, _, err := a.ExecuteTool(context.Background(), testGroupID, "remove_member", input); err == nil {
 		t.Fatal("expected refusal — member not in this group")
 	}
 }
@@ -236,7 +236,7 @@ func TestToolUpdateGroupSettings_LanguageNotInSchema(t *testing.T) {
 	a.groups.SetLanguage(ctx, testGroupID, "en")
 
 	input, _ := json.Marshal(map[string]any{"language": "he", "name": "ok"})
-	if _, err := a.ExecuteTool(context.Background(), testGroupID, "update_group_settings", input); err != nil {
+	if _, _, err := a.ExecuteTool(context.Background(), testGroupID, "update_group_settings", input); err != nil {
 		t.Fatalf("update_group_settings: %v", err)
 	}
 	got, _ := a.groups.Get(ctx, testGroupID)

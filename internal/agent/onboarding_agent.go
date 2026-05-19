@@ -12,6 +12,8 @@ import (
 
 	"google.golang.org/genai"
 
+	otellog "go.opentelemetry.io/otel/log"
+
 	"github.com/lizozom/whatsapp-nagger/internal/analytics"
 	"github.com/lizozom/whatsapp-nagger/internal/db"
 	"github.com/lizozom/whatsapp-nagger/internal/messenger"
@@ -111,7 +113,16 @@ func (o *OnboardingAgent) Handle(ctx context.Context, groupID, sender, text stri
 			}
 			if part.FunctionCall != nil {
 				argsJSON, _ := json.Marshal(part.FunctionCall.Args)
-				toolResult, didComplete, toolErr := o.executeTool(ctx, groupID, part.FunctionCall.Name, argsJSON)
+				toolStart := time.Now()
+				toolResult, toolAttrs, didComplete, toolErr := o.executeTool(ctx, groupID, part.FunctionCall.Name, argsJSON)
+				toolDurMs := time.Since(toolStart).Milliseconds()
+				toolOutcome := "success"
+				errorType := ""
+				if toolErr != nil {
+					toolOutcome = "failure"
+					errorType = fmt.Sprintf("%T", toolErr)
+				}
+				analytics.EmitToolInvoked(ctx, part.FunctionCall.Name, toolDurMs, toolOutcome, errorType, toolAttrs...)
 				response := toolResultToResponseMap(toolResult, toolErr)
 				toolResponseParts = append(toolResponseParts, &genai.Part{
 					FunctionResponse: &genai.FunctionResponse{
@@ -168,10 +179,12 @@ func completionMessage(language string) string {
 	}
 }
 
-// executeTool dispatches an onboarding tool by name. Returns (result, didComplete, error).
+// executeTool dispatches an onboarding tool by name. Returns (result, attrs, didComplete, error).
+// attrs are per-tool analytics attributes; the dispatcher in Handle stitches in
+// tool.name + duration + outcome and emits a single tool_invoked event.
 // didComplete is true only when complete_onboarding succeeded — the dispatcher
 // uses it to know the next inbound message should route to the main agent.
-func (o *OnboardingAgent) executeTool(ctx context.Context, groupID, name string, inputJSON []byte) (string, bool, error) {
+func (o *OnboardingAgent) executeTool(ctx context.Context, groupID, name string, inputJSON []byte) (string, []otellog.KeyValue, bool, error) {
 	switch name {
 	case "set_language":
 		return o.toolSetLanguage(ctx, groupID, inputJSON)
@@ -184,58 +197,58 @@ func (o *OnboardingAgent) executeTool(ctx context.Context, groupID, name string,
 	case "complete_onboarding":
 		return o.toolCompleteOnboarding(ctx, groupID)
 	default:
-		return "", false, fmt.Errorf("unknown onboarding tool: %s", name)
+		return "", nil, false, fmt.Errorf("unknown onboarding tool: %s", name)
 	}
 }
 
-func (o *OnboardingAgent) toolSetLanguage(ctx context.Context, groupID string, inputJSON []byte) (string, bool, error) {
+func (o *OnboardingAgent) toolSetLanguage(ctx context.Context, groupID string, inputJSON []byte) (string, []otellog.KeyValue, bool, error) {
 	var input struct {
 		Language string `json:"language"`
 	}
 	if err := json.Unmarshal(inputJSON, &input); err != nil {
-		return "", false, fmt.Errorf("parse input: %w", err)
+		return "", nil, false, fmt.Errorf("parse input: %w", err)
 	}
 	if input.Language != "he" && input.Language != "en" {
-		return "", false, fmt.Errorf("language must be 'he' or 'en', got %q", input.Language)
+		return "", nil, false, fmt.Errorf("language must be 'he' or 'en', got %q", input.Language)
 	}
 	group, err := o.groups.Get(ctx, groupID)
 	if err != nil {
-		return "", false, err
+		return "", nil, false, err
 	}
 	if group != nil && group.Language != "" {
-		return "", false, fmt.Errorf("language is already set to %q and cannot be changed", group.Language)
+		return "", nil, false, fmt.Errorf("language is already set to %q and cannot be changed", group.Language)
 	}
 	if err := o.groups.SetLanguage(ctx, groupID, input.Language); err != nil {
-		return "", false, err
+		return "", nil, false, err
 	}
-	analytics.OnboardingLanguageSet(ctx)
-	return fmt.Sprintf(`{"language": %q}`, input.Language), false, nil
+	attrs := []otellog.KeyValue{otellog.String("onboarding.language", input.Language)}
+	return fmt.Sprintf(`{"language": %q}`, input.Language), attrs, false, nil
 }
 
 var phoneRe = regexp.MustCompile(`^[0-9]{8,15}$`)
 
-func (o *OnboardingAgent) toolSetMember(ctx context.Context, groupID string, inputJSON []byte) (string, bool, error) {
+func (o *OnboardingAgent) toolSetMember(ctx context.Context, groupID string, inputJSON []byte) (string, []otellog.KeyValue, bool, error) {
 	var input struct {
 		Name       string `json:"name"`
 		WhatsAppID string `json:"whatsapp_id"`
 		Gender     string `json:"gender"`
 	}
 	if err := json.Unmarshal(inputJSON, &input); err != nil {
-		return "", false, fmt.Errorf("parse input: %w", err)
+		return "", nil, false, fmt.Errorf("parse input: %w", err)
 	}
 	input.Name = strings.TrimSpace(input.Name)
 	input.WhatsAppID = strings.TrimSpace(input.WhatsAppID)
 	input.Gender = strings.TrimSpace(input.Gender)
 	if input.Name == "" {
-		return "", false, fmt.Errorf("name is required")
+		return "", nil, false, fmt.Errorf("name is required")
 	}
 	if !phoneRe.MatchString(input.WhatsAppID) {
-		return "", false, fmt.Errorf("whatsapp_id must be digits only in international format (no `+`), got %q", input.WhatsAppID)
+		return "", nil, false, fmt.Errorf("whatsapp_id must be digits only in international format (no `+`), got %q", input.WhatsAppID)
 	}
 
 	current, err := o.members.List(ctx, groupID)
 	if err != nil {
-		return "", false, err
+		return "", nil, false, err
 	}
 	// If this whatsapp_id already exists, it's an update, not a new add — cap not consulted.
 	exists := false
@@ -246,67 +259,70 @@ func (o *OnboardingAgent) toolSetMember(ctx context.Context, groupID string, inp
 		}
 	}
 	if !exists && len(current) >= db.MemberCap {
-		return "", false, fmt.Errorf("group already has %d members; v1 supports up to %d per group", len(current), db.MemberCap)
+		return "", nil, false, fmt.Errorf("group already has %d members; v1 supports up to %d per group", len(current), db.MemberCap)
 	}
 	if err := o.members.Upsert(ctx, groupID, db.Member{
 		GroupID: groupID, WhatsAppID: input.WhatsAppID, DisplayName: input.Name,
 	}); err != nil {
-		return "", false, err
+		return "", nil, false, err
 	}
 	if input.Gender != "" {
 		if err := o.members.UpdateGender(ctx, groupID, input.WhatsAppID, input.Gender); err != nil {
-			return "", false, err
+			return "", nil, false, err
 		}
 	}
 	memberIndex := len(current) + boolToInt(!exists)
-	analytics.OnboardingMemberAdded(ctx, memberIndex)
+	attrs := []otellog.KeyValue{
+		otellog.Int("onboarding.member_index", memberIndex),
+		otellog.String("onboarding.member_gender", input.Gender),
+	}
 	return fmt.Sprintf(`{"name": %q, "whatsapp_id": %q, "gender": %q, "members_count": %d}`,
-		input.Name, input.WhatsAppID, input.Gender, memberIndex), false, nil
+		input.Name, input.WhatsAppID, input.Gender, memberIndex), attrs, false, nil
 }
 
-func (o *OnboardingAgent) toolSetTimezone(ctx context.Context, groupID string, inputJSON []byte) (string, bool, error) {
+func (o *OnboardingAgent) toolSetTimezone(ctx context.Context, groupID string, inputJSON []byte) (string, []otellog.KeyValue, bool, error) {
 	var input struct {
 		Timezone string `json:"timezone"`
 	}
 	if err := json.Unmarshal(inputJSON, &input); err != nil {
-		return "", false, fmt.Errorf("parse input: %w", err)
+		return "", nil, false, fmt.Errorf("parse input: %w", err)
 	}
 	input.Timezone = strings.TrimSpace(input.Timezone)
 	if _, err := time.LoadLocation(input.Timezone); err != nil {
-		return "", false, fmt.Errorf("invalid IANA timezone %q (e.g. Asia/Jerusalem, Europe/Berlin)", input.Timezone)
+		return "", nil, false, fmt.Errorf("invalid IANA timezone %q (e.g. Asia/Jerusalem, Europe/Berlin)", input.Timezone)
 	}
 	if err := o.groups.SetTimezone(ctx, groupID, input.Timezone); err != nil {
-		return "", false, err
+		return "", nil, false, err
 	}
-	analytics.OnboardingTimezoneSet(ctx, analytics.TimezoneCategory(input.Timezone))
-	return fmt.Sprintf(`{"timezone": %q}`, input.Timezone), false, nil
+	attrs := []otellog.KeyValue{otellog.String("onboarding.timezone", input.Timezone)}
+	return fmt.Sprintf(`{"timezone": %q}`, input.Timezone), attrs, false, nil
 }
 
-func (o *OnboardingAgent) toolSetDigestHour(ctx context.Context, groupID string, inputJSON []byte) (string, bool, error) {
+func (o *OnboardingAgent) toolSetDigestHour(ctx context.Context, groupID string, inputJSON []byte) (string, []otellog.KeyValue, bool, error) {
 	var input struct {
 		Hour int `json:"hour"`
 	}
 	if err := json.Unmarshal(inputJSON, &input); err != nil {
-		return "", false, fmt.Errorf("parse input: %w", err)
+		return "", nil, false, fmt.Errorf("parse input: %w", err)
 	}
 	if input.Hour < 0 || input.Hour > 23 {
-		return "", false, fmt.Errorf("hour must be 0..23, got %d", input.Hour)
+		return "", nil, false, fmt.Errorf("hour must be 0..23, got %d", input.Hour)
 	}
 	if err := o.groups.SetDigestHour(ctx, groupID, input.Hour); err != nil {
-		return "", false, err
+		return "", nil, false, err
 	}
-	analytics.OnboardingDigestHourSet(ctx, analytics.DigestHourBucket(input.Hour))
-	return fmt.Sprintf(`{"hour": %d}`, input.Hour), false, nil
+	attrs := []otellog.KeyValue{otellog.Int("onboarding.digest_hour", input.Hour)}
+	return fmt.Sprintf(`{"hour": %d}`, input.Hour), attrs, false, nil
 }
 
-func (o *OnboardingAgent) toolCompleteOnboarding(ctx context.Context, groupID string) (string, bool, error) {
+func (o *OnboardingAgent) toolCompleteOnboarding(ctx context.Context, groupID string) (string, []otellog.KeyValue, bool, error) {
 	group, err := o.groups.Get(ctx, groupID)
 	if err != nil {
-		return "", false, err
+		return "", nil, false, err
 	}
 	members, err := o.members.List(ctx, groupID)
 	if err != nil {
-		return "", false, err
+		return "", nil, false, err
 	}
 	var missing []string
 	if group.Language == "" {
@@ -322,25 +338,25 @@ func (o *OnboardingAgent) toolCompleteOnboarding(ctx context.Context, groupID st
 		missing = append(missing, "at least one member")
 	}
 	if len(missing) > 0 {
-		return "", false, fmt.Errorf("cannot complete onboarding — still missing: %s", strings.Join(missing, ", "))
+		return "", nil, false, fmt.Errorf("cannot complete onboarding — still missing: %s", strings.Join(missing, ", "))
 	}
 
 	if err := o.groups.MarkComplete(ctx, groupID); err != nil {
-		return "", false, err
+		return "", nil, false, err
 	}
 	o.history.Discard(historyKey{GroupID: groupID, AgentKind: KindOnboarding})
 
-	// Onboarding duration is time-since-group-created. The CreatedAt field
-	// is best-effort RFC3339; if it doesn't parse we report "<1m" since
-	// that's the most common case for the missing-data path anyway.
-	dur := time.Minute
+	// Onboarding duration is time-since-group-created. Best-effort RFC3339;
+	// fall back to -1 if the timestamp doesn't parse, so ES can filter
+	// missing-data rows out at query time.
+	durSeconds := int64(-1)
 	if t, parseErr := time.Parse(time.RFC3339, group.CreatedAt); parseErr == nil {
-		dur = time.Since(t)
+		durSeconds = int64(time.Since(t).Seconds())
 	}
-	analytics.OnboardingCompleted(ctx, analytics.OnboardingDurationBucket(dur))
+	attrs := []otellog.KeyValue{otellog.Int64("onboarding.duration_seconds", durSeconds)}
 
 	slog.Info("onboarding complete", slog.String("group_id", redact.JID(groupID)))
-	return `{"status": "complete"}`, true, nil
+	return `{"status": "complete"}`, attrs, true, nil
 }
 
 func boolToInt(b bool) int {

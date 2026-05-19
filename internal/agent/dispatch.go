@@ -108,14 +108,17 @@ func (d *Dispatcher) Handle(ctx context.Context, groupID, sender, text string) e
 		// guarantees one for any allowlisted friend group.
 		slog.Info("dispatcher: no group row, defaulting to main",
 			slog.String("group_id", redact.JID(groupID)))
+		analytics.DispatcherRouted(ctx, "main", "no_group_row")
 		return d.handleMain(ctx, groupID, sender, text)
 	}
 
 	if group.OnboardingState == "complete" {
+		analytics.DispatcherRouted(ctx, "main", "completed")
 		if err := d.handleMain(ctx, groupID, sender, text); err != nil {
 			return err
 		}
 	} else {
+		analytics.DispatcherRouted(ctx, "onboarding", "onboarding_state")
 		if err := d.onboarding.Handle(ctx, groupID, sender, text); err != nil {
 			return fmt.Errorf("dispatcher: onboarding handle: %w", err)
 		}
@@ -139,8 +142,14 @@ func (d *Dispatcher) handleMain(ctx context.Context, groupID, sender, text strin
 		return nil
 	}
 	resolved, mentions := ResolveMentions(response)
+	var sendErr error
 	if len(mentions) > 0 {
-		return d.messenger.WriteWithMentions(groupID, resolved, mentions)
+		sendErr = d.messenger.WriteWithMentions(groupID, resolved, mentions)
+	} else {
+		sendErr = d.messenger.Write(groupID, response)
 	}
-	return d.messenger.Write(groupID, response)
+	if sendErr != nil {
+		analytics.MessengerSendFailed(ctx, fmt.Sprintf("%T", sendErr))
+	}
+	return sendErr
 }

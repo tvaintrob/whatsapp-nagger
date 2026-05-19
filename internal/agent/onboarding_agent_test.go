@@ -78,7 +78,7 @@ func TestOnboarding_SetLanguageEN(t *testing.T) {
 	jid := "120363ONB001@g.us"
 	seedFreshGroup(t, gs, jid)
 
-	_, _, err := o.executeTool(context.Background(), jid, "set_language", []byte(`{"language":"en"}`))
+	_, _, _, err := o.executeTool(context.Background(), jid, "set_language", []byte(`{"language":"en"}`))
 	if err != nil {
 		t.Fatalf("set_language: %v", err)
 	}
@@ -93,7 +93,7 @@ func TestOnboarding_SetLanguageHE(t *testing.T) {
 	jid := "120363ONB002@g.us"
 	seedFreshGroup(t, gs, jid)
 
-	_, _, err := o.executeTool(context.Background(), jid, "set_language", []byte(`{"language":"he"}`))
+	_, _, _, err := o.executeTool(context.Background(), jid, "set_language", []byte(`{"language":"he"}`))
 	if err != nil {
 		t.Fatalf("set_language: %v", err)
 	}
@@ -109,7 +109,7 @@ func TestOnboarding_SetLanguageRefusedOnceLocked(t *testing.T) {
 	seedFreshGroup(t, gs, jid)
 	_ = gs.SetLanguage(context.Background(), jid, "en")
 
-	_, _, err := o.executeTool(context.Background(), jid, "set_language", []byte(`{"language":"he"}`))
+	_, _, _, err := o.executeTool(context.Background(), jid, "set_language", []byte(`{"language":"he"}`))
 	if err == nil {
 		t.Fatal("expected refusal — language already locked")
 	}
@@ -123,7 +123,7 @@ func TestOnboarding_SetLanguageRejectsInvalid(t *testing.T) {
 	jid := "120363ONB004@g.us"
 	seedFreshGroup(t, gs, jid)
 
-	_, _, err := o.executeTool(context.Background(), jid, "set_language", []byte(`{"language":"fr"}`))
+	_, _, _, err := o.executeTool(context.Background(), jid, "set_language", []byte(`{"language":"fr"}`))
 	if err == nil {
 		t.Fatal("expected refusal — fr is not he or en")
 	}
@@ -136,7 +136,7 @@ func TestOnboarding_SetMemberFirst(t *testing.T) {
 	jid := "120363ONB010@g.us"
 	seedFreshGroup(t, gs, jid)
 
-	_, _, err := o.executeTool(context.Background(), jid, "set_member",
+	_, _, _, err := o.executeTool(context.Background(), jid, "set_member",
 		[]byte(`{"name":"Alice","whatsapp_id":"100000000001"}`))
 	if err != nil {
 		t.Fatalf("set_member: %v", err)
@@ -155,7 +155,7 @@ func TestOnboarding_SetMemberRefusesOverCap(t *testing.T) {
 	_ = ms.Add(ctx, jid, db.Member{GroupID: jid, WhatsAppID: "100000000001", DisplayName: "Alice"})
 	_ = ms.Add(ctx, jid, db.Member{GroupID: jid, WhatsAppID: "100000000002", DisplayName: "Bob"})
 
-	_, _, err := o.executeTool(ctx, jid, "set_member",
+	_, _, _, err := o.executeTool(ctx, jid, "set_member",
 		[]byte(`{"name":"Carol","whatsapp_id":"100000000003"}`))
 	if err == nil {
 		t.Fatal("expected refusal — over member cap")
@@ -175,7 +175,7 @@ func TestOnboarding_SetMemberUpdatesExisting(t *testing.T) {
 	// blocked by the cap and must update the row.
 	_ = ms.Add(ctx, jid, db.Member{GroupID: jid, WhatsAppID: "100000000002", DisplayName: "Bob"})
 
-	_, _, err := o.executeTool(ctx, jid, "set_member",
+	_, _, _, err := o.executeTool(ctx, jid, "set_member",
 		[]byte(`{"name":"Alicia","whatsapp_id":"100000000001"}`))
 	if err != nil {
 		t.Fatalf("set_member upsert: %v", err)
@@ -204,7 +204,7 @@ func TestOnboarding_SetMemberRejectsBadPhone(t *testing.T) {
 		`{"name":"Alice","whatsapp_id":"123"}`,            // too short
 	}
 	for _, in := range cases {
-		_, _, err := o.executeTool(context.Background(), jid, "set_member", []byte(in))
+		_, _, _, err := o.executeTool(context.Background(), jid, "set_member", []byte(in))
 		if err == nil {
 			t.Errorf("expected refusal for %q", in)
 		}
@@ -216,7 +216,7 @@ func TestOnboarding_SetMemberRejectsEmptyName(t *testing.T) {
 	jid := "120363ONB014@g.us"
 	seedFreshGroup(t, gs, jid)
 
-	_, _, err := o.executeTool(context.Background(), jid, "set_member",
+	_, _, _, err := o.executeTool(context.Background(), jid, "set_member",
 		[]byte(`{"name":"  ","whatsapp_id":"100000000001"}`))
 	if err == nil {
 		t.Fatal("expected refusal for empty name")
@@ -230,7 +230,7 @@ func TestOnboarding_SetTimezoneValid(t *testing.T) {
 	jid := "120363ONB020@g.us"
 	seedFreshGroup(t, gs, jid)
 
-	_, _, err := o.executeTool(context.Background(), jid, "set_timezone", []byte(`{"timezone":"Asia/Jerusalem"}`))
+	_, _, _, err := o.executeTool(context.Background(), jid, "set_timezone", []byte(`{"timezone":"Asia/Jerusalem"}`))
 	if err != nil {
 		t.Fatalf("set_timezone: %v", err)
 	}
@@ -245,7 +245,7 @@ func TestOnboarding_SetTimezoneRejectsInvalid(t *testing.T) {
 	jid := "120363ONB021@g.us"
 	seedFreshGroup(t, gs, jid)
 
-	_, _, err := o.executeTool(context.Background(), jid, "set_timezone", []byte(`{"timezone":"Asia/Atlantis"}`))
+	_, _, _, err := o.executeTool(context.Background(), jid, "set_timezone", []byte(`{"timezone":"Asia/Atlantis"}`))
 	if err == nil {
 		t.Fatal("expected refusal for nonsense timezone")
 	}
@@ -258,7 +258,7 @@ func TestOnboarding_SetDigestHourValid(t *testing.T) {
 	jid := "120363ONB030@g.us"
 	seedFreshGroup(t, gs, jid)
 
-	_, _, err := o.executeTool(context.Background(), jid, "set_digest_hour", []byte(`{"hour":9}`))
+	_, _, _, err := o.executeTool(context.Background(), jid, "set_digest_hour", []byte(`{"hour":9}`))
 	if err != nil {
 		t.Fatalf("set_digest_hour: %v", err)
 	}
@@ -273,7 +273,7 @@ func TestOnboarding_SetDigestHourZeroIsValid(t *testing.T) {
 	jid := "120363ONB031@g.us"
 	seedFreshGroup(t, gs, jid)
 
-	_, _, err := o.executeTool(context.Background(), jid, "set_digest_hour", []byte(`{"hour":0}`))
+	_, _, _, err := o.executeTool(context.Background(), jid, "set_digest_hour", []byte(`{"hour":0}`))
 	if err != nil {
 		t.Fatalf("set_digest_hour 0: %v", err)
 	}
@@ -290,7 +290,7 @@ func TestOnboarding_SetDigestHourRejectsOutOfRange(t *testing.T) {
 
 	for _, h := range []int{-1, 24, 99} {
 		input := []byte(`{"hour":` + itoa(h) + `}`)
-		_, _, err := o.executeTool(context.Background(), jid, "set_digest_hour", input)
+		_, _, _, err := o.executeTool(context.Background(), jid, "set_digest_hour", input)
 		if err == nil {
 			t.Errorf("expected refusal for hour=%d", h)
 		}
@@ -323,7 +323,7 @@ func TestOnboarding_CompleteRefusesMissingFields(t *testing.T) {
 	jid := "120363ONB040@g.us"
 	seedFreshGroup(t, gs, jid)
 
-	_, completed, err := o.executeTool(context.Background(), jid, "complete_onboarding", []byte(`{}`))
+	_, _, completed, err := o.executeTool(context.Background(), jid, "complete_onboarding", []byte(`{}`))
 	if err == nil {
 		t.Fatal("expected refusal — nothing is set yet")
 	}
@@ -357,7 +357,7 @@ func TestOnboarding_CompleteSucceedsAndDiscardsHistory(t *testing.T) {
 		t.Fatal("seed: expected onboarding history")
 	}
 
-	result, completed, err := o.executeTool(ctx, jid, "complete_onboarding", []byte(`{}`))
+	result, _, completed, err := o.executeTool(ctx, jid, "complete_onboarding", []byte(`{}`))
 	if err != nil {
 		t.Fatalf("complete_onboarding: %v", err)
 	}
@@ -397,7 +397,7 @@ func TestOnboarding_HappyPathFullFlow(t *testing.T) {
 		{"complete", "complete_onboarding", `{}`},
 	}
 	for _, s := range steps {
-		_, completed, err := o.executeTool(ctx, jid, s.tool, []byte(s.input))
+		_, _, completed, err := o.executeTool(ctx, jid, s.tool, []byte(s.input))
 		if err != nil {
 			t.Fatalf("%s: %v", s.name, err)
 		}

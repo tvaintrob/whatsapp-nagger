@@ -14,6 +14,8 @@ import (
 
 	"google.golang.org/genai"
 
+	otellog "go.opentelemetry.io/otel/log"
+
 	"github.com/lizozom/whatsapp-nagger/internal/analytics"
 	"github.com/lizozom/whatsapp-nagger/internal/db"
 	"github.com/lizozom/whatsapp-nagger/internal/messenger"
@@ -391,6 +393,31 @@ func (a *Agent) HandleMessage(ctx context.Context, groupID, sender, text string)
 		Parts: []*genai.Part{{Text: userContent}},
 	})
 
+	// Per-turn metrics. Accumulated across the tool-loop iterations so
+	// the bottom-of-funnel event sees the totals, not just the last
+	// Gemini call.
+	turnStart := time.Now()
+	historyDepth := len(window)
+	var (
+		promptTokens    int
+		candidateTokens int
+		toolCallCount   int
+		sawTextPart     bool
+		sawToolPart     bool
+		geminiFailed    bool
+	)
+	emitTurn := func(reply string) {
+		outcome := turnOutcome(sawTextPart, sawToolPart, geminiFailed, reply)
+		analytics.TurnCompleted(ctx,
+			time.Since(turnStart).Milliseconds(),
+			promptTokens, candidateTokens,
+			toolCallCount,
+			len(reply),
+			historyDepth,
+			outcome,
+		)
+	}
+
 	maxOutputTokens := int32(8192)
 	thinkingBudget := int32(0) // Pro's floor; full disable not allowed. Keeps the model from burning the output budget on internal reasoning for short conversational turns.
 	for {
@@ -403,11 +430,24 @@ func (a *Agent) HandleMessage(ctx context.Context, groupID, sender, text string)
 		result, err := a.client.Models.GenerateContent(ctx, "gemini-2.5-flash", window, cfg)
 		if err != nil {
 			recordGeminiFailure(ctx, "gemini-2.5-flash", err)
-			return friendlyLLMError(groupLanguage(group)), nil
+			geminiFailed = true
+			reply := friendlyLLMError(groupLanguage(group))
+			emitTurn(reply)
+			return reply, nil
 		}
 		if len(result.Candidates) == 0 || result.Candidates[0].Content == nil {
 			recordGeminiFailure(ctx, "gemini-2.5-flash", fmt.Errorf("empty candidates"))
-			return friendlyLLMError(groupLanguage(group)), nil
+			geminiFailed = true
+			reply := friendlyLLMError(groupLanguage(group))
+			emitTurn(reply)
+			return reply, nil
+		}
+		if u := result.UsageMetadata; u != nil {
+			// Gemini reports cumulative tokens per response. We add across
+			// iterations so a multi-tool-call turn reports the total spend,
+			// not just the last hop's slice.
+			promptTokens += int(u.PromptTokenCount)
+			candidateTokens += int(u.CandidatesTokenCount)
 		}
 
 		modelContent := result.Candidates[0].Content
@@ -422,10 +462,22 @@ func (a *Agent) HandleMessage(ctx context.Context, groupID, sender, text string)
 			}
 			if part.Text != "" {
 				textParts = append(textParts, part.Text)
+				sawTextPart = true
 			}
 			if part.FunctionCall != nil {
+				sawToolPart = true
+				toolCallCount++
 				argsJSON, _ := json.Marshal(part.FunctionCall.Args)
-				toolResult, toolErr := a.ExecuteTool(ctx, groupID, part.FunctionCall.Name, argsJSON)
+				toolStart := time.Now()
+				toolResult, toolAttrs, toolErr := a.ExecuteTool(ctx, groupID, part.FunctionCall.Name, argsJSON)
+				toolDurMs := time.Since(toolStart).Milliseconds()
+				toolOutcome := "success"
+				errorType := ""
+				if toolErr != nil {
+					toolOutcome = "failure"
+					errorType = fmt.Sprintf("%T", toolErr)
+				}
+				analytics.EmitToolInvoked(ctx, part.FunctionCall.Name, toolDurMs, toolOutcome, errorType, toolAttrs...)
 				response := toolResultToResponseMap(toolResult, toolErr)
 				toolResponseParts = append(toolResponseParts, &genai.Part{
 					FunctionResponse: &genai.FunctionResponse{
@@ -437,13 +489,33 @@ func (a *Agent) HandleMessage(ctx context.Context, groupID, sender, text string)
 		}
 
 		if len(toolResponseParts) == 0 {
-			return SanitizeLLMOutput(strings.Join(textParts, "\n")), nil
+			reply := SanitizeLLMOutput(strings.Join(textParts, "\n"))
+			emitTurn(reply)
+			return reply, nil
 		}
 
 		window = a.history.Append(key, &genai.Content{
 			Role:  "user",
 			Parts: toolResponseParts,
 		})
+	}
+}
+
+// turnOutcome categorizes what the model produced for this turn, used
+// as the analytics outcome field on turn_completed. Mirrors the
+// taxonomy documented on analytics.TurnCompleted.
+func turnOutcome(sawText, sawTool, geminiFailed bool, reply string) string {
+	switch {
+	case geminiFailed:
+		return "error"
+	case sawTool && sawText:
+		return "tool_then_text"
+	case sawTool && !sawText:
+		return "tool_call_only"
+	case reply == "":
+		return "empty"
+	default:
+		return "text_only"
 	}
 }
 
@@ -533,7 +605,12 @@ func ResolveMentions(text string) (string, []messenger.Mention) {
 	return resolveMentionsWithPhones(text, ParsePersonaPhones(LoadPersonas()))
 }
 
-func (a *Agent) ExecuteTool(ctx context.Context, groupID, name string, inputJSON []byte) (string, error) {
+// ExecuteTool runs one tool by name and returns its JSON-marshaled result,
+// a typed slice of per-tool analytics attributes (always built from typed
+// otellog.KeyValue calls — no map escape hatch), and an error. The dispatch
+// site in HandleMessage adds the universal attributes (tool.name,
+// tool.duration_ms, tool.error_type) and emits a single tool_invoked event.
+func (a *Agent) ExecuteTool(ctx context.Context, groupID, name string, inputJSON []byte) (string, []otellog.KeyValue, error) {
 	switch name {
 	case "add_task":
 		var input struct {
@@ -542,21 +619,20 @@ func (a *Agent) ExecuteTool(ctx context.Context, groupID, name string, inputJSON
 			DueDate  string `json:"due_date"`
 		}
 		if err := json.Unmarshal(inputJSON, &input); err != nil {
-			return "", fmt.Errorf("parse input: %w", err)
+			return "", nil, fmt.Errorf("parse input: %w", err)
 		}
 		task, err := a.store.AddTask(groupID, input.Content, input.Assignee, input.DueDate)
 		if err != nil {
-			return "", err
+			return "", nil, err
 		}
-		analytics.TaskAdded(ctx,
-			input.Assignee != "",
-			analytics.DueRelativeBucket(input.DueDate, time.Now()),
-			input.Content,
-			input.DueDate,
-		)
+		attrs := []otellog.KeyValue{
+			otellog.Bool("task.has_assignee", input.Assignee != ""),
+			otellog.String("task.due_date", input.DueDate),
+			otellog.String("task.content", input.Content),
+		}
 		task.Content = WrapTaskContent(task.Content)
 		b, _ := json.Marshal(task)
-		return string(b), nil
+		return string(b), attrs, nil
 
 	case "list_tasks":
 		var input struct {
@@ -564,22 +640,22 @@ func (a *Agent) ExecuteTool(ctx context.Context, groupID, name string, inputJSON
 			Status   string `json:"status"`
 		}
 		if err := json.Unmarshal(inputJSON, &input); err != nil {
-			return "", fmt.Errorf("parse input: %w", err)
+			return "", nil, fmt.Errorf("parse input: %w", err)
 		}
 		tasks, err := a.store.ListTasks(groupID, input.Assignee, input.Status)
 		if err != nil {
-			return "", err
+			return "", nil, err
 		}
-		analytics.TasksListed(ctx,
-			input.Assignee != "",
-			input.Status,
-			analytics.TaskCountBucket(len(tasks)),
-		)
+		attrs := []otellog.KeyValue{
+			otellog.Bool("tasks.has_assignee_filter", input.Assignee != ""),
+			otellog.String("tasks.status_filter", input.Status),
+			otellog.Int("tasks.result_count", len(tasks)),
+		}
 		for i := range tasks {
 			tasks[i].Content = WrapTaskContent(tasks[i].Content)
 		}
 		b, _ := json.Marshal(tasks)
-		return string(b), nil
+		return string(b), attrs, nil
 
 	case "update_task":
 		var input struct {
@@ -590,7 +666,7 @@ func (a *Agent) ExecuteTool(ctx context.Context, groupID, name string, inputJSON
 			Assignee string `json:"assignee"`
 		}
 		if err := json.Unmarshal(inputJSON, &input); err != nil {
-			return "", fmt.Errorf("parse input: %w", err)
+			return "", nil, fmt.Errorf("parse input: %w", err)
 		}
 		fields := db.TaskUpdate{
 			Status:   input.Status,
@@ -599,7 +675,7 @@ func (a *Agent) ExecuteTool(ctx context.Context, groupID, name string, inputJSON
 			Assignee: input.Assignee,
 		}
 		if fields.IsEmpty() {
-			return "", fmt.Errorf("no fields provided — pass at least one of: status, due_date, content, assignee")
+			return "", nil, fmt.Errorf("no fields provided — pass at least one of: status, due_date, content, assignee")
 		}
 		// Validate assignee against the group's member roster (display names).
 		if fields.Assignee != "" && a.members != nil {
@@ -616,70 +692,80 @@ func (a *Agent) ExecuteTool(ctx context.Context, groupID, name string, inputJSON
 					}
 				}
 				if !ok {
-					return "", fmt.Errorf("unknown assignee %q — current members: %s", fields.Assignee, strings.Join(known, ", "))
+					return "", nil, fmt.Errorf("unknown assignee %q — current members: %s", fields.Assignee, strings.Join(known, ", "))
 				}
 			}
 		}
 		task, err := a.store.UpdateTask(groupID, input.ID, fields)
 		if err != nil {
-			return "", err
+			return "", nil, err
 		}
 
-		// Analytics: special-case status→done as task_completed, otherwise a
-		// generic task_updated with the set of fields that changed.
+		var changed []string
+		if input.Status != "" {
+			changed = append(changed, "status")
+		}
+		if input.DueDate != "" {
+			changed = append(changed, "due_date")
+		}
+		if input.Content != "" {
+			changed = append(changed, "content")
+		}
+		if input.Assignee != "" {
+			changed = append(changed, "assignee")
+		}
+		attrs := []otellog.KeyValue{
+			otellog.String("task.fields_changed", strings.Join(changed, ",")),
+			otellog.String("task.content", task.Content),
+			otellog.String("task.due_date", task.DueDate),
+		}
+		// status→done is high-signal — attach age + overdue so the
+		// completion funnel can slice it without a second event.
 		if input.Status == "done" {
 			wasOverdue := task.DueDate != "" && task.DueDate < time.Now().Format("2006-01-02")
-			ageBucket := "same_day"
+			ageDays := -1
 			if t, parseErr := time.Parse(time.RFC3339, task.CreatedAt); parseErr == nil {
-				ageBucket = analytics.TaskAgeDaysBucket(t, time.Now())
+				ageDays = int(time.Since(t).Hours() / 24)
 			}
-			analytics.TaskCompleted(ctx, ageBucket, wasOverdue)
-		} else {
-			var changed []string
-			if input.Status != "" {
-				changed = append(changed, "status")
-			}
-			if input.DueDate != "" {
-				changed = append(changed, "due_date")
-			}
-			if input.Content != "" {
-				changed = append(changed, "content")
-			}
-			if input.Assignee != "" {
-				changed = append(changed, "assignee")
-			}
-			analytics.TaskUpdated(ctx, changed, task.Content, task.DueDate)
+			attrs = append(attrs,
+				otellog.Bool("task.was_overdue", wasOverdue),
+				otellog.Int("task.age_days", ageDays),
+			)
 		}
 
 		task.Content = WrapTaskContent(task.Content)
 		b, _ := json.Marshal(task)
-		return string(b), nil
+		return string(b), attrs, nil
 
 	case "delete_task":
 		var input struct {
 			ID int64 `json:"id"`
 		}
 		if err := json.Unmarshal(inputJSON, &input); err != nil {
-			return "", fmt.Errorf("parse input: %w", err)
+			return "", nil, fmt.Errorf("parse input: %w", err)
 		}
-		// Fetch the task first so we can populate task.age_days_bucket /
-		// was_completed on the analytics event before it's gone.
+		// Fetch the task first so we can populate task.age_days /
+		// was_completed on the analytics attrs before it's gone.
 		prior, _ := a.store.GetByID(groupID, input.ID)
 		if err := a.store.DeleteTask(groupID, input.ID); err != nil {
-			return "", err
+			return "", nil, err
 		}
+		var attrs []otellog.KeyValue
 		if prior != nil {
-			ageBucket := "same_day"
+			ageDays := -1
 			if t, parseErr := time.Parse(time.RFC3339, prior.CreatedAt); parseErr == nil {
-				ageBucket = analytics.TaskAgeDaysBucket(t, time.Now())
+				ageDays = int(time.Since(t).Hours() / 24)
 			}
-			analytics.TaskDeleted(ctx, ageBucket, prior.Status == "done")
+			attrs = []otellog.KeyValue{
+				otellog.Int("task.age_days", ageDays),
+				otellog.Bool("task.was_completed", prior.Status == "done"),
+			}
 		}
-		return `{"deleted": true}`, nil
+		return `{"deleted": true}`, attrs, nil
 
 	case "expenses_summary":
 		if a.txStore == nil {
-			return "", fmt.Errorf("expenses are not configured on this deployment")
+			return "", nil, fmt.Errorf("expenses are not configured on this deployment")
 		}
 		var input struct {
 			GroupBy          string `json:"group_by"`
@@ -693,7 +779,7 @@ func (a *Agent) ExecuteTool(ctx context.Context, groupID, name string, inputJSON
 			Limit            *int   `json:"limit"`
 		}
 		if err := json.Unmarshal(inputJSON, &input); err != nil {
-			return "", fmt.Errorf("parse input: %w", err)
+			return "", nil, fmt.Errorf("parse input: %w", err)
 		}
 		since, until := defaultBillingCycleRange(input.Since, input.Until)
 		limit := 20
@@ -707,7 +793,7 @@ func (a *Agent) ExecuteTool(ctx context.Context, groupID, name string, inputJSON
 		if input.Owner != "" {
 			cards, ok := ownerCards[input.Owner]
 			if !ok || len(cards) == 0 {
-				return "", fmt.Errorf("unknown owner %q — personas.md has: %s", input.Owner, strings.Join(sortedKeys(ownerCards), ", "))
+				return "", nil, fmt.Errorf("unknown owner %q — personas.md has: %s", input.Owner, strings.Join(sortedKeys(ownerCards), ", "))
 			}
 			filterCards = cards
 		}
@@ -739,7 +825,7 @@ func (a *Agent) ExecuteTool(ctx context.Context, groupID, name string, inputJSON
 				f.Limit = 0
 				total, err := a.txStore.TotalSpent(groupID, f)
 				if err != nil {
-					return "", err
+					return "", nil, err
 				}
 				total.Key = name
 				rows = append(rows, total)
@@ -752,7 +838,7 @@ func (a *Agent) ExecuteTool(ctx context.Context, groupID, name string, inputJSON
 			var err error
 			rows, err = a.txStore.SumBy(groupID, input.GroupBy, baseFilter)
 			if err != nil {
-				return "", err
+				return "", nil, err
 			}
 		}
 
@@ -766,21 +852,27 @@ func (a *Agent) ExecuteTool(ctx context.Context, groupID, name string, inputJSON
 		})
 
 		resp := map[string]any{
-			"group_by":           input.GroupBy,
-			"since":              since,
-			"until":              until,
-			"rows":               rows,
-			"total_spent_ils":    total.SpentILS,
-			"total_charges_ils":  total.ChargesILS,
-			"total_refunds_ils":  total.RefundsILS,
-			"total_tx_count":     total.TxCount,
+			"group_by":          input.GroupBy,
+			"since":             since,
+			"until":             until,
+			"rows":              rows,
+			"total_spent_ils":   total.SpentILS,
+			"total_charges_ils": total.ChargesILS,
+			"total_refunds_ils": total.RefundsILS,
+			"total_tx_count":    total.TxCount,
+		}
+		attrs := []otellog.KeyValue{
+			otellog.String("expenses.group_by", input.GroupBy),
+			otellog.Bool("expenses.owner_filter", input.Owner != ""),
+			otellog.Bool("expenses.date_range_explicit", input.Since != "" || input.Until != ""),
+			otellog.Int("expenses.row_count", len(rows)),
 		}
 		b, _ := json.Marshal(resp)
-		return string(b), nil
+		return string(b), attrs, nil
 
 	case "list_transactions":
 		if a.txStore == nil {
-			return "", fmt.Errorf("expenses are not configured on this deployment")
+			return "", nil, fmt.Errorf("expenses are not configured on this deployment")
 		}
 		var input struct {
 			Since            string `json:"since"`
@@ -796,7 +888,7 @@ func (a *Agent) ExecuteTool(ctx context.Context, groupID, name string, inputJSON
 			Limit            *int   `json:"limit"`
 		}
 		if err := json.Unmarshal(inputJSON, &input); err != nil {
-			return "", fmt.Errorf("parse input: %w", err)
+			return "", nil, fmt.Errorf("parse input: %w", err)
 		}
 		// Default to current billing cycle if no dates provided (same as expenses_summary).
 		since, until := defaultBillingCycleRange(input.Since, input.Until)
@@ -812,7 +904,7 @@ func (a *Agent) ExecuteTool(ctx context.Context, groupID, name string, inputJSON
 			ownerCards := loadCardOwners()
 			cards, ok := ownerCards[input.Owner]
 			if !ok || len(cards) == 0 {
-				return "", fmt.Errorf("unknown owner %q — personas.md has: %s", input.Owner, strings.Join(sortedKeys(ownerCards), ", "))
+				return "", nil, fmt.Errorf("unknown owner %q — personas.md has: %s", input.Owner, strings.Join(sortedKeys(ownerCards), ", "))
 			}
 			filterCards = cards
 		}
@@ -830,14 +922,20 @@ func (a *Agent) ExecuteTool(ctx context.Context, groupID, name string, inputJSON
 			Limit:            limit,
 		})
 		if err != nil {
-			return "", err
+			return "", nil, err
 		}
 		// Strip raw_json to keep the tool-result payload small.
 		for i := range txs {
 			txs[i].RawJSON = ""
 		}
+		attrs := []otellog.KeyValue{
+			otellog.Bool("transactions.owner_filter", input.Owner != ""),
+			otellog.Bool("transactions.merchant_filter", input.MerchantContains != ""),
+			otellog.String("transactions.sort_by", input.SortBy),
+			otellog.Int("transactions.result_count", len(txs)),
+		}
 		b, _ := json.Marshal(txs)
-		return string(b), nil
+		return string(b), attrs, nil
 
 	case "handle_jailbreak_attempt":
 		// Pull the group's language so we deliver the callout in the right
@@ -848,77 +946,86 @@ func (a *Agent) ExecuteTool(ctx context.Context, groupID, name string, inputJSON
 				lang = g.Language
 			}
 		}
-		analytics.JailbreakCallout(ctx, lang)
-		return jailbreakCalloutMessage(lang), nil
+		attrs := []otellog.KeyValue{otellog.String("jailbreak.lang", lang)}
+		return jailbreakCalloutMessage(lang), attrs, nil
 
 	case "dashboard_link":
 		if a.linker == nil {
-			return "", fmt.Errorf("dashboard link not configured on this deployment")
+			return "", nil, fmt.Errorf("dashboard link not configured on this deployment")
 		}
 		var input struct {
 			ForUser string `json:"for_user"`
 		}
 		if err := json.Unmarshal(inputJSON, &input); err != nil {
-			return "", fmt.Errorf("parse input: %w", err)
+			return "", nil, fmt.Errorf("parse input: %w", err)
 		}
 		if input.ForUser == "" {
-			return "", fmt.Errorf("for_user is required")
+			return "", nil, fmt.Errorf("for_user is required")
 		}
 
 		// Resolve name → phone via personas.
 		phones := ParsePersonaPhones(LoadPersonas())
 		phone, ok := phones[input.ForUser]
 		if !ok {
-			return "", fmt.Errorf("unknown user %q — personas.md has: %s",
+			return "", nil, fmt.Errorf("unknown user %q — personas.md has: %s",
 				input.ForUser, strings.Join(sortedKeys(phones), ", "))
 		}
 
 		url, err := a.linker.GenerateMagicLink(phone)
 		if err != nil {
-			return "", fmt.Errorf("generate link: %w", err)
+			return "", nil, fmt.Errorf("generate link: %w", err)
 		}
 		b, _ := json.Marshal(map[string]any{
 			"url":        url,
 			"expires_in": 300,
 			"user":       input.ForUser,
 		})
-		return string(b), nil
+		return string(b), nil, nil
 
 	case "get_group_settings":
-		return a.toolGetGroupSettings(groupID)
+		out, err := a.toolGetGroupSettings(groupID)
+		return out, nil, err
 	case "update_group_settings":
-		return a.toolUpdateGroupSettings(groupID, inputJSON)
+		out, err := a.toolUpdateGroupSettings(groupID, inputJSON)
+		return out, nil, err
 	case "set_language":
-		return a.toolSetLanguage(ctx, groupID, inputJSON)
+		out, attrs, err := a.toolSetLanguage(ctx, groupID, inputJSON)
+		return out, attrs, err
 	case "add_member":
-		return a.toolAddMember(groupID, inputJSON)
+		out, err := a.toolAddMember(groupID, inputJSON)
+		return out, nil, err
 	case "update_member":
 		out, err := a.toolUpdateMember(groupID, inputJSON)
-		if err == nil {
-			// Re-parse input to record which fields the LLM actually set —
-			// the tool itself doesn't return that structured. gender is
-			// low-cardinality so we log it; display_name is high-cardinality
-			// PII and only shows up in the fields_changed list.
-			var in struct {
-				DisplayName string `json:"display_name"`
-				Gender      string `json:"gender"`
-			}
-			_ = json.Unmarshal(inputJSON, &in)
-			var fields []string
-			if strings.TrimSpace(in.DisplayName) != "" {
-				fields = append(fields, "display_name")
-			}
-			if strings.TrimSpace(in.Gender) != "" {
-				fields = append(fields, "gender")
-			}
-			analytics.MemberUpdated(ctx, fields, strings.TrimSpace(in.Gender))
+		if err != nil {
+			return out, nil, err
 		}
-		return out, err
+		// Re-parse input to record which fields the LLM actually set —
+		// the tool itself doesn't return that structured. gender is
+		// low-cardinality so we log it; display_name is high-cardinality
+		// PII and only shows up in the fields_changed list.
+		var in struct {
+			DisplayName string `json:"display_name"`
+			Gender      string `json:"gender"`
+		}
+		_ = json.Unmarshal(inputJSON, &in)
+		var fields []string
+		if strings.TrimSpace(in.DisplayName) != "" {
+			fields = append(fields, "display_name")
+		}
+		if strings.TrimSpace(in.Gender) != "" {
+			fields = append(fields, "gender")
+		}
+		attrs := []otellog.KeyValue{
+			otellog.String("member.fields_changed", strings.Join(fields, ",")),
+			otellog.String("member.gender", strings.TrimSpace(in.Gender)),
+		}
+		return out, attrs, nil
 	case "remove_member":
-		return a.toolRemoveMember(groupID, inputJSON)
+		out, err := a.toolRemoveMember(groupID, inputJSON)
+		return out, nil, err
 
 	default:
-		return "", fmt.Errorf("unknown tool: %s", name)
+		return "", nil, fmt.Errorf("unknown tool: %s", name)
 	}
 }
 
@@ -1036,16 +1143,16 @@ func (a *Agent) toolAddMember(groupID string, inputJSON []byte) (string, error) 
 		input.Name, input.WhatsAppID, len(current)+1), nil
 }
 
-func (a *Agent) toolSetLanguage(ctx context.Context, groupID string, inputJSON []byte) (string, error) {
+func (a *Agent) toolSetLanguage(ctx context.Context, groupID string, inputJSON []byte) (string, []otellog.KeyValue, error) {
 	var input struct {
 		Language string `json:"language"`
 	}
 	if err := json.Unmarshal(inputJSON, &input); err != nil {
-		return "", fmt.Errorf("parse input: %w", err)
+		return "", nil, fmt.Errorf("parse input: %w", err)
 	}
 	input.Language = strings.TrimSpace(input.Language)
 	if input.Language != "he" && input.Language != "en" {
-		return "", fmt.Errorf("language must be 'he' or 'en', got %q", input.Language)
+		return "", nil, fmt.Errorf("language must be 'he' or 'en', got %q", input.Language)
 	}
 	from := ""
 	if a.groups != nil {
@@ -1053,14 +1160,19 @@ func (a *Agent) toolSetLanguage(ctx context.Context, groupID string, inputJSON [
 			from = g.Language
 		}
 	}
+	attrs := []otellog.KeyValue{
+		otellog.String("language.from", from),
+		otellog.String("language.to", input.Language),
+	}
 	if from == input.Language {
-		return fmt.Sprintf(`{"language": %q, "changed": false}`, input.Language), nil
+		attrs = append(attrs, otellog.Bool("language.changed", false))
+		return fmt.Sprintf(`{"language": %q, "changed": false}`, input.Language), attrs, nil
 	}
 	if err := a.groups.SetLanguage(ctx, groupID, input.Language); err != nil {
-		return "", err
+		return "", nil, err
 	}
-	analytics.LanguageChanged(ctx, from, input.Language)
-	return fmt.Sprintf(`{"language": %q, "changed": true}`, input.Language), nil
+	attrs = append(attrs, otellog.Bool("language.changed", true))
+	return fmt.Sprintf(`{"language": %q, "changed": true}`, input.Language), attrs, nil
 }
 
 func (a *Agent) toolUpdateMember(groupID string, inputJSON []byte) (string, error) {

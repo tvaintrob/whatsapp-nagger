@@ -16,12 +16,17 @@ import (
 // in review. There is no Track(event, props map[string]any) escape
 // hatch, and there shouldn't be — it's how user content sneaks in.
 //
-// All bucket helpers live in bucket.go so the bucket boundaries are
-// reviewable in one place.
+// Tool calls are the one exception: every tool call emits a single
+// "tool_invoked" event with sparse per-tool attributes (task.content
+// for add_task, member.gender for update_member, etc.). The per-tool
+// attribute slices are still built from typed otellog.KeyValue calls
+// at each tool's branch in the dispatch site — no map-of-anything
+// escape hatch — so code review still catches every new attribute.
 
 // MessageReceived fires once per inbound user message that reaches the
 // dispatcher — the top of every funnel. Conversion rate from message
-// to task = count of task_added events sharing the same turn.id.
+// to task = count of tool_invoked events with tool.name=add_task
+// sharing the same turn.id.
 func MessageReceived(ctx context.Context, lengthBucket, langHint string, isDM bool, outcome string) {
 	emit(ctx, "message_received", outcome,
 		otellog.String("message.length_bucket", lengthBucket),
@@ -30,89 +35,30 @@ func MessageReceived(ctx context.Context, lengthBucket, langHint string, isDM bo
 	)
 }
 
-// --- Task lifecycle ---
-
-func TaskAdded(ctx context.Context, hasAssignee bool, dueRelative, content, dueDate string) {
-	emit(ctx, "task_added", "success",
-		otellog.Bool("task.has_assignee", hasAssignee),
-		otellog.String("task.due_relative", dueRelative),
-		otellog.String("task.content", content),
-		otellog.String("task.due_date", dueDate),
+// EmitToolInvoked is the single channel for every tool call across
+// both main and onboarding agents. Each tool's dispatch site builds
+// a typed []otellog.KeyValue slice with per-tool attributes (e.g.
+// add_task includes task.content + task.due_date; list_tasks
+// includes tasks.result_count); this function adds tool.name and
+// tool.duration_ms, plus tool.error_type when outcome=="failure",
+// then emits one event_action="tool_invoked" record.
+//
+// outcome is "success" or "failure". errorType is the Go %T type
+// of the error when it failed, empty otherwise.
+func EmitToolInvoked(ctx context.Context, toolName string, durationMs int64, outcome, errorType string, attrs ...otellog.KeyValue) {
+	full := make([]otellog.KeyValue, 0, len(attrs)+3)
+	full = append(full,
+		otellog.String("tool.name", toolName),
+		otellog.Int64("tool.duration_ms", durationMs),
 	)
+	if errorType != "" {
+		full = append(full, otellog.String("tool.error_type", errorType))
+	}
+	full = append(full, attrs...)
+	emit(ctx, "tool_invoked", outcome, full...)
 }
 
-func TaskCompleted(ctx context.Context, ageDaysBucket string, wasOverdue bool) {
-	emit(ctx, "task_completed", "success",
-		otellog.String("task.age_days_bucket", ageDaysBucket),
-		otellog.Bool("task.was_overdue", wasOverdue),
-	)
-}
-
-func TaskDeleted(ctx context.Context, ageDaysBucket string, wasCompleted bool) {
-	emit(ctx, "task_deleted", "success",
-		otellog.String("task.age_days_bucket", ageDaysBucket),
-		otellog.Bool("task.was_completed", wasCompleted),
-	)
-}
-
-func TaskUpdated(ctx context.Context, fieldsChanged []string, content, dueDate string) {
-	// Render as a comma-separated string for Elastic friendliness — array
-	// indexing of low-cardinality enums is fine and queryable.
-	emit(ctx, "task_updated", "success",
-		otellog.String("task.fields_changed", joinCSV(fieldsChanged)),
-		otellog.String("task.content", content),
-		otellog.String("task.due_date", dueDate),
-	)
-}
-
-// TasksListed fires every time the agent calls list_tasks. statusFilter
-// is the raw filter string ("pending"/"done"/""); hasAssigneeFilter
-// captures whether the LLM narrowed by assignee. Result count is bucketed
-// to avoid leaking sensitive head-counts in low-volume groups.
-func TasksListed(ctx context.Context, hasAssigneeFilter bool, statusFilter, resultCountBucket string) {
-	emit(ctx, "tasks_listed", "success",
-		otellog.Bool("tasks.has_assignee_filter", hasAssigneeFilter),
-		otellog.String("tasks.status_filter", statusFilter),
-		otellog.String("tasks.result_count_bucket", resultCountBucket),
-	)
-}
-
-// --- Members ---
-
-// MemberUpdated fires on update_member. Gender is low-cardinality (m/f
-// and rare nulls) so we log it; display_name is high-cardinality PII and
-// stays out of telemetry — we only record whether it changed via the
-// fields_changed list.
-func MemberUpdated(ctx context.Context, fieldsChanged []string, gender string) {
-	emit(ctx, "member_updated", "success",
-		otellog.String("member.fields_changed", joinCSV(fieldsChanged)),
-		otellog.String("member.gender", gender),
-	)
-}
-
-// --- Jailbreak ---
-
-// LanguageChanged fires when the user switches the group's language
-// post-onboarding via set_language. Distinct from
-// onboarding_language_set so the funnel can separate initial setup
-// from explicit relanguage events.
-func LanguageChanged(ctx context.Context, fromLang, toLang string) {
-	emit(ctx, "language_changed", "success",
-		otellog.String("from_lang", fromLang),
-		otellog.String("to_lang", toLang),
-	)
-}
-
-// JailbreakCallout fires when the agent calls handle_jailbreak_attempt.
-// Capped to once per conversation by prompt instruction, so each emission
-// represents one user who pushed past the 2-3 attempt threshold.
-func JailbreakCallout(ctx context.Context, lang string) {
-	emit(ctx, "jailbreak_callout", "success",
-		otellog.String("lang", lang),
-	)
-}
-
-// --- Onboarding funnel ---
+// --- Onboarding milestones (not tool calls — group-lifecycle events) ---
 
 func GroupAutoCreated(ctx context.Context, participantCountBucket string) {
 	emit(ctx, "group_auto_created", "success",
@@ -122,34 +68,6 @@ func GroupAutoCreated(ctx context.Context, participantCountBucket string) {
 
 func DisclosureSent(ctx context.Context, outcome string) {
 	emit(ctx, "disclosure_sent", outcome)
-}
-
-func OnboardingLanguageSet(ctx context.Context) {
-	emit(ctx, "onboarding_language_set", "success")
-}
-
-func OnboardingMemberAdded(ctx context.Context, memberIndex int) {
-	emit(ctx, "onboarding_member_added", "success",
-		otellog.Int("member_index", memberIndex),
-	)
-}
-
-func OnboardingTimezoneSet(ctx context.Context, timezoneCategory string) {
-	emit(ctx, "onboarding_timezone_set", "success",
-		otellog.String("timezone_category", timezoneCategory),
-	)
-}
-
-func OnboardingDigestHourSet(ctx context.Context, hourBucket string) {
-	emit(ctx, "onboarding_digest_hour_set", "success",
-		otellog.String("hour_bucket", hourBucket),
-	)
-}
-
-func OnboardingCompleted(ctx context.Context, durationBucket string) {
-	emit(ctx, "onboarding_completed", "success",
-		otellog.String("duration_seconds_bucket", durationBucket),
-	)
 }
 
 // --- Schedulers ---
@@ -189,10 +107,55 @@ func GeminiError(ctx context.Context, model string, statusCode int) {
 	)
 }
 
-func ToolError(ctx context.Context, toolName, errorType string) {
-	emit(ctx, "tool_error", "failure",
-		otellog.String("tool.name", toolName),
+// --- Per-turn + infra observability ---
+
+// TurnCompleted closes the bottom of every funnel — one event per
+// inbound turn that finished (success or graceful error). All numeric
+// fields are raw; ES handles aggregation/bucketing at query time.
+// outcome categorizes what the turn produced: "text_only",
+// "tool_then_text", "tool_call_only" (rare — model returns only a
+// function call and we exit after delivering the tool result),
+// "empty" (model replied nothing), or "error" (Gemini failed and we
+// returned the friendly fallback).
+func TurnCompleted(ctx context.Context, durationMs int64, promptTokens, candidateTokens, toolCalls int, replyChars int, historyDepth int, outcome string) {
+	emit(ctx, "turn_completed", outcome,
+		otellog.Int64("turn.duration_ms", durationMs),
+		otellog.Int("turn.prompt_tokens", promptTokens),
+		otellog.Int("turn.candidate_tokens", candidateTokens),
+		otellog.Int("turn.tool_calls", toolCalls),
+		otellog.Int("turn.reply_chars", replyChars),
+		otellog.Int("turn.history_depth", historyDepth),
+	)
+}
+
+// MessengerSendFailed fires when an outbound WhatsApp/terminal write
+// returns an error. Previously these only went to slog — now they're
+// in the funnel so we can alert on send-rate regressions.
+func MessengerSendFailed(ctx context.Context, errorType string) {
+	emit(ctx, "messenger_send_failed", "failure",
 		otellog.String("error.type", errorType),
+	)
+}
+
+// DispatcherRouted records which agent handled an inbound turn and
+// why. Useful for "the bot is acting weird in group X" — answers
+// "which agent saw this turn?" without leaking the message text.
+// reason: "onboarding_state" (group.onboarding_state != complete),
+// "completed" (onboarding done), or "no_group_row" (dev/edge case).
+func DispatcherRouted(ctx context.Context, agentKind, reason string) {
+	emit(ctx, "dispatcher_routed", "success",
+		otellog.String("dispatcher.agent_kind", agentKind),
+		otellog.String("dispatcher.reason", reason),
+	)
+}
+
+// GroupLockWait fires when a goroutine had to wait on the per-group
+// mutex before handling its message. A consistent climb here means a
+// single group is hot enough that messages are queuing behind one
+// another — useful capacity signal at >>1000 groups.
+func GroupLockWait(ctx context.Context, waitMs int64) {
+	emit(ctx, "group_lock_wait", "success",
+		otellog.Int64("lock.wait_ms", waitMs),
 	)
 }
 
