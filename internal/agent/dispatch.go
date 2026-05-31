@@ -22,15 +22,17 @@ import (
 // inbound message loop call into it.
 type Dispatcher struct {
 	groups     *db.GroupStore
+	members    *db.MemberStore
 	counts     *turnCountsCache // 30s TTL'd (participant, pending-task) counts for analytics
 	main       *Agent
 	onboarding *OnboardingAgent
 	messenger  messenger.IMessenger
 }
 
-func NewDispatcher(groups *db.GroupStore, tasks *db.TaskStore, main *Agent, onboarding *OnboardingAgent, m messenger.IMessenger) *Dispatcher {
+func NewDispatcher(groups *db.GroupStore, members *db.MemberStore, tasks *db.TaskStore, main *Agent, onboarding *OnboardingAgent, m messenger.IMessenger) *Dispatcher {
 	return &Dispatcher{
 		groups:     groups,
+		members:    members,
 		counts:     newTurnCountsCache(tasks, 30*time.Second),
 		main:       main,
 		onboarding: onboarding,
@@ -144,7 +146,11 @@ func (d *Dispatcher) handleMain(ctx context.Context, groupID, sender, text strin
 	if response == "" {
 		return nil
 	}
-	resolved, mentions := ResolveMentions(response)
+	var members []db.Member
+	if d.members != nil {
+		members, _ = d.members.List(ctx, groupID)
+	}
+	resolved, mentions := ResolveMentions(response, members)
 	var sendErr error
 	if len(mentions) > 0 {
 		sendErr = d.messenger.WriteWithMentions(groupID, resolved, mentions)

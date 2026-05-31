@@ -32,6 +32,7 @@ const TickInterval = 5 * time.Minute
 // DigestDeps bundles the dependencies the digest scheduler needs.
 type DigestDeps struct {
 	Groups    *db.GroupStore
+	Members   *db.MemberStore
 	Tasks     *db.TaskStore
 	Agent     *agent.Agent
 	Messenger messenger.IMessenger
@@ -152,7 +153,11 @@ func runDigestOnce(ctx context.Context, d DigestDeps) {
 			slog.Error("digest: generate", slog.String("group_id", redact.JID(g.ID)), slog.String("error", err.Error()))
 			continue
 		}
-		resolved, mentions := agent.ResolveMentions(text)
+		var members []db.Member
+		if d.Members != nil {
+			members, _ = d.Members.List(ctx, g.ID)
+		}
+		resolved, mentions := agent.ResolveMentions(text, members)
 		var sendErr error
 		if len(mentions) > 0 {
 			sendErr = d.Messenger.WriteWithMentions(g.ID, resolved, mentions)

@@ -171,7 +171,7 @@ func main() {
 		fmt.Fprintf(os.Stderr, "Failed to init onboarding agent: %v\n", err)
 		os.Exit(1)
 	}
-	dispatcher := agent.NewDispatcher(groupStore, store, mainAgent, onboardingAgent, m)
+	dispatcher := agent.NewDispatcher(groupStore, memberStore, store, mainAgent, onboardingAgent, m)
 
 	// Start the single HTTP server.
 	port := os.Getenv("INGEST_PORT")
@@ -192,6 +192,7 @@ func main() {
 	if os.Getenv("DIGEST_HOUR") != "" || os.Getenv("MESSENGER") == "whatsapp" {
 		go scheduler.RunDigest(context.Background(), scheduler.DigestDeps{
 			Groups:    groupStore,
+			Members:   memberStore,
 			Tasks:     store,
 			Agent:     mainAgent,
 			Messenger: m,

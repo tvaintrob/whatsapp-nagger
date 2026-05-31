@@ -599,10 +599,23 @@ func resolveMentionsWithPhones(text string, phones map[string]string) (string, [
 	return text, mentions
 }
 
-// ResolveMentions scans text for @Name patterns, matches them against persona
-// phone numbers, and returns the modified text (with @phone) and mention list.
-func ResolveMentions(text string) (string, []messenger.Mention) {
-	return resolveMentionsWithPhones(text, ParsePersonaPhones(LoadPersonas()))
+// ResolveMentions scans text for @Name patterns, resolves them against the
+// provided group members (from the DB), and returns the modified text (with
+// @phone) and mention list. When members is empty (e.g. terminal/dev mode),
+// falls back to personas.md.
+func ResolveMentions(text string, members []db.Member) (string, []messenger.Mention) {
+	var phones map[string]string
+	if len(members) > 0 {
+		phones = make(map[string]string, len(members))
+		for _, m := range members {
+			if m.DisplayName != "" && m.WhatsAppID != "" {
+				phones[m.DisplayName] = m.WhatsAppID
+			}
+		}
+	} else {
+		phones = ParsePersonaPhones(LoadPersonas())
+	}
+	return resolveMentionsWithPhones(text, phones)
 }
 
 // ExecuteTool runs one tool by name and returns its JSON-marshaled result,
